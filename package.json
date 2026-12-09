@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --experimental-strip-types lib/check.ts"
+    "test": "node --experimental-strip-types lib/check.ts",
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "next": "^15.5.0",

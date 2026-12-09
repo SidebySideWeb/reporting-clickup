@@ -27,7 +27,7 @@ async function load(): Promise<RawData> {
   const now = Date.now();
   const [members, got] = await Promise.all([getMembers(), getTasks()]);
   deriveTeams(got.tasks, members);
-  const entries = await getEntries(members, now - 70 * 864e5, now + 864e5);
+  const entries = await getEntries(members, now - CONFIG.timeWindowDays * 864e5, now + 864e5);
   return {
     members,
     tasks: got.tasks,

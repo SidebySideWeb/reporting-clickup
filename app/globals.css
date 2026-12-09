@@ -185,6 +185,44 @@ button.primary, .login button {
 .login-card button { width: 100%; }
 .login-error { color: var(--crit-text); font-weight: 600; margin: 10px 0 0; }
 
+/* Playbook */
+.page-tools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.pb-help-btn, .pb-btn, .pb-tabs button, .primary-ish {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
+}
+.pb-btn:hover, .pb-help-btn:hover, .pb-tabs button:hover { text-decoration: none; background: var(--surface); }
+.pb-btn.primary-ish, .primary-ish { background: var(--text); color: var(--bg); border-color: var(--text); }
+.pb-linkish { all: unset; cursor: pointer; color: var(--accent); font-weight: 600; }
+.pb-linkish:hover { text-decoration: underline; }
+.pb-prefs { margin-bottom: 14px; }
+.pb-tabs { margin-bottom: 16px; }
+.pb-tabs button[aria-current="true"] { background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
+.pb-steps { display: grid; gap: 12px; margin-top: 10px; }
+.pb-step { border-top: 1px solid var(--line); padding-top: 12px; }
+.pb-step:first-child { border-top: 0; padding-top: 0; }
+.pb-step.pb-done { opacity: 0.72; }
+.pb-check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.pb-check input { margin-top: 3px; width: 18px; height: 18px; }
+.pb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.pb-glossary { display: grid; gap: 8px; margin: 8px 0 0; }
+.pb-glossary dt { font-weight: 650; }
+.pb-glossary dd { margin: 0; color: var(--text-2); }
+.pb-timer { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.pb-minutes { white-space: pre-wrap; font-size: 13px; line-height: 1.45; overflow: auto; max-height: 50vh; }
+.pb-help-scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.35); z-index: 40; display: flex; justify-content: flex-end; }
+.pb-help-panel { width: min(380px, 100%); background: var(--surface); border-left: 1px solid var(--line); padding: 18px; overflow: auto; }
+.pb-help-list { margin: 0; padding-left: 18px; display: grid; gap: 12px; }
+select {
+  width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--axis);
+  background: var(--surface); color: var(--text); font: inherit;
+}
+textarea {
+  width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--axis);
+  background: var(--surface); color: var(--text); font: inherit; resize: vertical;
+}
+
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
   .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -192,9 +230,18 @@ button.primary, .login button {
   .nav-group, .side-foot { display: none; }
   .planner-grid { grid-template-columns: 1fr; }
   .main { padding: 16px; }
+  .pb-tabs { width: 100%; }
+  .field-row { grid-template-columns: 1fr; }
 }
+.print-only { display: none; }
+.brand-print { font-weight: 700; font-size: 18px; margin-bottom: 12px; }
+
 @media print {
-  .side, .seg { display: none; }
+  .side, .seg, .print-hide, .page-tools, .banner, .pb-help-btn, .nav, .side-foot { display: none !important; }
   .shell { display: block; }
-  .main { padding: 0; }
+  .main { padding: 0; max-width: none; }
+  .print-only { display: block; }
+  .print-sheet { break-inside: avoid; }
+  .card { break-inside: avoid; box-shadow: none; }
+  @page { size: A4; margin: 14mm; }
 }

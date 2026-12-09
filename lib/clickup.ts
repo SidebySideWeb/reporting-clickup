@@ -1,4 +1,4 @@
-import { CONFIG } from "./config";
+import { CONFIG, isTaskDone } from "./config";
 import { dayKey } from "./dates";
 import { allocateParentTime } from "./spent";
 import type { Entry, Member, Task } from "./types";
@@ -13,6 +13,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type CuUser = { id?: number; username?: string; email?: string };
 type CuOption = { id?: string; name?: string; label?: string; orderindex?: number };
 type CuField = { name?: string; type?: string; value?: unknown; type_config?: { options?: CuOption[] } };
+type CuDep = { task_id?: string; depends_on?: string; type?: number };
 type CuTask = {
   id: string;
   name: string;
@@ -32,6 +33,8 @@ type CuTask = {
   folder?: { id?: string | number; name?: string; hidden?: boolean };
   space?: { id?: string | number };
   custom_fields?: CuField[];
+  dependencies?: CuDep[];
+  checklists?: { items?: { resolved?: boolean }[] }[];
 };
 type CuEntry = {
   id?: string | number;
@@ -39,9 +42,11 @@ type CuEntry = {
   billable?: boolean;
   start?: string | number;
   user?: CuUser;
+  tags?: { name?: string }[] | string[];
   task?: { id?: string; name?: string } | null;
   task_location?: { list_id?: string | number; list_name?: string; folder_name?: string; space_id?: string | number };
 };
+type CuComment = { comment_text?: string; date?: string | number };
 
 async function cu<T>(path: string): Promise<T> {
   const token = process.env.CLICKUP_API_TOKEN;
@@ -127,6 +132,29 @@ export function missingFieldNames(seen: Iterable<string>) {
   return missing;
 }
 
+function depIds(deps: CuDep[] | undefined): string[] {
+  if (!deps?.length) return [];
+  const out: string[] = [];
+  for (const d of deps) {
+    // "blocked by" = depends_on points at the blocking task
+    const id = d.depends_on || d.task_id;
+    if (id) out.push(String(id));
+  }
+  return [...new Set(out)];
+}
+
+function checklistIncomplete(t: CuTask) {
+  let n = 0;
+  for (const c of t.checklists ?? []) for (const i of c.items ?? []) if (!i.resolved) n++;
+  return n;
+}
+
+function allSpaceIds() {
+  const ids = new Set(CONFIG.spaceIds);
+  if (CONFIG.intakeSpaceId) ids.add(CONFIG.intakeSpaceId);
+  return [...ids];
+}
+
 function normTask(t: CuTask, types: Map<number, string>, seen: Map<string, string>): Task {
   const fields: Task["fields"] = {};
   for (const f of t.custom_fields ?? []) {
@@ -135,21 +163,25 @@ function normTask(t: CuTask, types: Map<number, string>, seen: Map<string, strin
     if (!seen.has(key)) seen.set(key, f.name);
     fields[key] = fieldValue(f);
   }
-  const stype = t.status?.type ?? "open";
+  const status = t.status?.status ?? "";
+  const stype = String(t.status?.type ?? "open");
   const asStr = (v: unknown) => (v === null || v === undefined ? null : String(v));
   const qa = pick(fields, CONFIG.fields.qaRequired);
   const listId = String(t.list?.id ?? "");
   const folderId = t.folder?.hidden ? null : asStr(t.folder?.id);
   const spaceId = String(t.space?.id ?? "");
+  const readyQa = status.toLowerCase().includes("ready for qa");
+  const done = isTaskDone(status, stype);
   return {
     id: t.id,
     name: t.name,
     url: t.url || `https://app.clickup.com/t/${t.id}`,
-    status: t.status?.status ?? "",
-    statusType: String(stype),
-    done: stype === "done" || stype === "closed",
-    closed: stype === "done" || stype === "closed",
-    blocked: String(t.status?.status ?? "").toLowerCase().includes("blocked"),
+    status,
+    statusType: stype,
+    done,
+    closed: done,
+    blocked: status.toLowerCase().includes("blocked"),
+    readyQa,
     assignees: (t.assignees ?? [])
       .filter((a): a is CuUser & { id: number } => Boolean(a.id))
       .map((a) => ({ id: a.id, name: a.username || a.email || String(a.id) })),
@@ -172,27 +204,65 @@ function normTask(t: CuTask, types: Map<number, string>, seen: Map<string, strin
     client: asStr(pick(fields, CONFIG.fields.client)),
     projectType: asStr(pick(fields, CONFIG.fields.projectType)),
     qa: qa === null ? null : Boolean(qa),
+    blockedReason: asStr(pick(fields, CONFIG.fields.blockedReason)),
+    clientDelivery: asStr(pick(fields, CONFIG.fields.clientDelivery)),
+    dependencies: depIds(t.dependencies),
+    statusUpdate: null,
+    checklistIncomplete: checklistIncomplete(t),
     fields,
   };
+}
+
+async function latestStatusUpdate(taskId: string): Promise<string | null> {
+  try {
+    const data = await cu<{ comments?: CuComment[] }>(`/task/${taskId}/comment`);
+    const hit = (data.comments ?? []).find((c) => (c.comment_text || "").toUpperCase().includes("STATUS UPDATE"));
+    return hit?.comment_text ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function getTasks(): Promise<{ tasks: Task[]; fieldsSeen: string[]; fieldsMissing: string[] }> {
   const types = await getTaskTypes();
   const seen = new Map<string, string>();
-  const spaces = CONFIG.spaceIds.map((s) => `space_ids%5B%5D=${encodeURIComponent(s)}`).join("&");
+  const spaces = allSpaceIds().map((s) => `space_ids%5B%5D=${encodeURIComponent(s)}`).join("&");
   const tasks: Task[] = [];
-  for (let page = 0; page < 60; page++) {
+  for (let page = 0; page < 80; page++) {
     const data = await cu<{ tasks?: CuTask[]; last_page?: boolean }>(
-      `/team/${CONFIG.workspaceId}/task?page=${page}&include_closed=true&subtasks=true&custom_task_ids=true&${spaces}`,
+      `/team/${CONFIG.workspaceId}/task?page=${page}&include_closed=true&subtasks=true&custom_task_ids=true&include_markdown_description=false&${spaces}`,
     );
     for (const t of data.tasks ?? []) tasks.push(normTask(t, types, seen));
     if (data.last_page || !data.tasks?.length) break;
   }
   allocateParentTime(tasks);
+
+  // Latest STATUS UPDATE on Overview/Project tasks only (cached with the model).
+  // ponytail: sequential with a small concurrency cap to stay under 100 req/min
+  const overviews = tasks.filter((t) => {
+    const k = t.typeName.toLowerCase();
+    return k === "overview" || k === "project" || /^\[?overview\b/i.test(t.name);
+  });
+  for (let i = 0; i < overviews.length; i += 3) {
+    const chunk = overviews.slice(i, i + 3);
+    const texts = await Promise.all(chunk.map((t) => latestStatusUpdate(t.id)));
+    chunk.forEach((t, j) => {
+      t.statusUpdate = texts[j];
+    });
+  }
+
   const fieldsSeen = [...seen.values()].sort((a, b) => a.localeCompare(b));
   const fieldsMissing = missingFieldNames(fieldsSeen);
   if (fieldsMissing.length) console.warn(`[clickup] custom fields not found: ${fieldsMissing.join(", ")}`);
   return { tasks, fieldsSeen, fieldsMissing };
+}
+
+function entryTags(e: CuEntry): string[] {
+  const raw = e.tags ?? [];
+  return raw
+    .map((t) => (typeof t === "string" ? t : t.name ?? ""))
+    .map((s) => s.toLowerCase())
+    .filter(Boolean);
 }
 
 function normEntry(e: CuEntry): Entry | null {
@@ -213,6 +283,7 @@ function normEntry(e: CuEntry): Entry | null {
     listName: loc.list_name ?? null,
     folderName: loc.folder_name ?? null,
     spaceId: loc.space_id ? String(loc.space_id) : null,
+    tags: entryTags(e),
   };
 }
 

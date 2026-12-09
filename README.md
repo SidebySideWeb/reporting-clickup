@@ -16,6 +16,11 @@ Next.js 15 (App Router) · no database · password gate in `middleware.ts` · re
 | `CLICKUP_WORKSPACE_ID` | `2428169` (default) |
 | `CLICKUP_SPACE_IDS` | Comma-separated space IDs to read. Default: CLIENTS, ANDKO INTERNAL and the legacy EXECUTION space. |
 | `HOURLY_RATE` | `40` (default) |
+| `CLICKUP_INTAKE_SPACE_ID` | INTAKE / REQUESTS space id (default `90159808816`). Estimating time. |
+| `CLICKUP_TIME_WINDOW_DAYS` | Days of time entries to fetch (default `400`). |
+| `KV_REST_API_URL` | Optional. Vercel KV for Playbook team progress and weekly project snapshots. |
+| `KV_REST_API_TOKEN` | Optional. Vercel KV REST token. |
+| `CRON_SECRET` | Optional. Bearer token required by Monday cron `GET /api/snapshot`. |
 
 3. Deploy. Without `CLICKUP_API_TOKEN` the app runs on fictional demo data and says so in a banner.
 
@@ -43,8 +48,14 @@ npm run dev
 | Risks & milestones | L3, L4: milestones next 30 days, blocked, overdue, stale, waiting for QA, risks |
 | Data quality | X12: what is missing in ClickUp that makes the other reports wrong |
 | Report catalogue | All 26 reports and which are live |
+| Playbook | SOP v4 walkthroughs by role |
+| Project register / status / timeline | SOP register, weekly status, Gantt-style timeline |
+| Milestones, Tasks, Clients, Timesheets | SOP milestone, task progress, client report, timesheet grid |
+| Planning meeting | Monday agenda views per team |
 
-Not built yet: PM4/PM5 client PDFs, X1–X11 except X12 (they need the commercial fields, invoice dates and cost per hour, see the catalogue).
+## Time categories
+
+Every time entry is classified by `timeCategory()` in `lib/metrics.ts` using patterns in `CONFIG.timeCategory`: Support / Presales list names, Estimating (intake space or tag), Project management task name, Rent Resources project type, Internal space, else Delivery on CLIENTS, else Unclassified (shown in Data quality).
 
 ## Configure it for your ClickUp
 
@@ -54,9 +65,19 @@ Not built yet: PM4/PM5 client PDFs, X1–X11 except X12 (they need the commercia
 - **Capacity**: `config/capacity.json`. Default 40 h/week per person, minus holidays and leave. Add people by e-mail to set weekly hours, team and leave. `excluded` hides people (owner, guests). Edit the file and redeploy; ClickUp does not hold this data.
 - **Projects**: in CLIENTS one list = one project (support lists are detected by name). In legacy spaces one folder = one project.
 
+## Playbook
+
+- Edit routines, meetings and onboarding in `config/playbook.ts` (typed data only). Deep links go in each step's `view.href`.
+- Progress ticks live in the browser (`localStorage`). Period keys reset daily, weekly or monthly with the step's cadence.
+- Optional team progress: set `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Ticks also POST to `/api/playbook/progress`. Head PM opens `/playbook/team` (role cookie is a preference, not a security boundary).
+- Meeting mode: `/playbook/meeting/[id]` — timers, arrow keys, notes in `localStorage`, minutes draft with Copy for SharePoint.
+- Every page has **How to use this page** listing playbook steps that point at that path.
+
 ## Good to know
 
-- ClickUp data is cached in memory for 5 minutes per server instance (`CONFIG.revalidate`) to stay under the API limit of 100 requests per minute. Time entries cover the last 70 days. Hours used per project are all-time task time.
+- ClickUp data is cached in memory for 5 minutes per server instance (`CONFIG.revalidate`) to stay under the API limit of 100 requests per minute. Time entries cover `CONFIG.timeWindowDays` (default 400), requested in 70-day chunks. Hours used per project are all-time task time.
+- **Ready for QA** is open work even though ClickUp puts it in the Done status group. `isTaskDone()` in `lib/config.ts` enforces that.
+- Weekly “change since last week” on project status needs KV + Monday cron (`vercel.json` → `/api/snapshot` at 05:00 UTC ≈ 07:00 Athens).
 - Health uses the value the PM sets in ClickUp when it exists; the badge also shows the calculated value when they differ.
 - Load assumes the Time Estimate sits on leaf tasks and spreads remaining hours evenly between start (or today) and due date.
 - This app only reads from ClickUp. It never writes.

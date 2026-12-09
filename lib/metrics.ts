@@ -1,12 +1,22 @@
-import capacityCfg from "@/config/capacity.json";
+import capacityCfg from "../config/capacity.json";
 import { pick } from "./clickup";
 import { CONFIG, taskKind, teamFromCapacity } from "./config";
 import { addDays, dow, diffDays, isWorkday, today as todayKey, weekStart, workdaysBetween } from "./dates";
-import type { Entry, RawData, Task } from "./types";
+import type { Entry, RawData, Task, TimeCategory } from "./types";
 
 // ---------- Model ----------
-export type Person = { id: number; name: string; email: string; team: string; weeklyHours: number; leave: { from: string; to: string }[] };
+export type Person = {
+  id: number;
+  name: string;
+  email: string;
+  team: string;
+  weeklyHours: number;
+  contractedHours: number;
+  rentResources: boolean;
+  leave: { from: string; to: string }[];
+};
 export type Health = "Green" | "Amber" | "Red";
+export type Rag = "Green" | "Amber" | "Red" | null;
 export type Project = {
   key: string;
   name: string;
@@ -25,6 +35,8 @@ export type Project = {
   budgetH: number | null;
   budgetUsed: number | null; // 0..n
   baseline: string | null;
+  baselineStart: string | null;
+  clientDelivery: string | null;
   forecast: string | null;
   slipWd: number | null;
   blocked: Task[];
@@ -40,6 +52,9 @@ export type Project = {
   budgetAlert: boolean;
   overOffer: boolean;
   active: boolean;
+  pm: string | null;
+  rags: { scope: Rag; schedule: Rag; budget: Rag; quality: Rag; risk: Rag };
+  statusSummary: string | null;
 };
 export type Model = {
   raw: RawData;
@@ -60,7 +75,7 @@ const kindOf = (t: Task) => {
   return "task";
 };
 export const isWork = (t: Task) => kindOf(t) === "task";
-export const has = (t: Task, s: string) => t.status.toLowerCase().includes(s);
+export const has = (t: Task, s: string) => t.status.toLowerCase().includes(s); // used by pages for status filters
 const toNum = (v: unknown) => (v === null || v === undefined || v === "" || isNaN(Number(v)) ? null : Number(v));
 
 export function projectKeyOf(t: Task) {
@@ -70,7 +85,10 @@ export function projectKeyOf(t: Task) {
 export function buildModel(raw: RawData): Model {
   const t0 = todayKey();
   const holidays = new Set<string>(capacityCfg.holidays);
-  const cfg = capacityCfg.people as Record<string, { weeklyHours?: number; team?: string; role?: string; leave?: { from: string; to: string }[] }>;
+  const cfg = capacityCfg.people as Record<
+    string,
+    { weeklyHours?: number; contractedHours?: number; rentResources?: boolean; team?: string; role?: string; leave?: { from: string; to: string }[] }
+  >;
 
   const teamVotes = new Map<number, Map<string, number>>();
   for (const t of raw.tasks) {
@@ -88,12 +106,15 @@ export function buildModel(raw: RawData): Model {
     .map((m) => {
     const c = cfg[m.email] ?? cfg[m.name.toLowerCase()] ?? {};
     const votes = [...(teamVotes.get(m.id) ?? new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]);
+    const weekly = c.weeklyHours ?? capacityCfg.defaultWeeklyHours;
     return {
       id: m.id,
       name: m.name,
       email: m.email,
       team: teamFromCapacity(c) ?? votes[0]?.[0] ?? "Unassigned",
-      weeklyHours: c.weeklyHours ?? capacityCfg.defaultWeeklyHours,
+      weeklyHours: weekly,
+      contractedHours: c.contractedHours ?? weekly,
+      rentResources: Boolean(c.rentResources),
       leave: c.leave ?? [],
     };
   });
@@ -134,27 +155,68 @@ function buildProject(key: string, all: Task[], today: string, holidays: Set<str
   const spentH = tasks.reduce((s, t) => s + t.spentH, 0);
 
   const f = overview?.fields ?? {};
+  const asDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const asRag = (v: unknown): Rag => {
+    if (typeof v !== "string") return null;
+    const m = v.match(/red|amber|green/i);
+    return m ? ((m[0][0].toUpperCase() + m[0].slice(1).toLowerCase()) as Rag) : null;
+  };
   const offerH = toNum(pick(f, CONFIG.fields.offerHours));
   const realH = toNum(pick(f, CONFIG.fields.realEstimate));
   const budgetH = toNum(pick(f, CONFIG.fields.budgetHours)) ?? realH ?? offerH ?? (estH > 0 ? estH : null);
   const budgetUsed = budgetH ? spentH / budgetH : null;
 
+  const baselineStart = asDate(pick(f, CONFIG.fields.baselineStart)) ?? overview?.start ?? null;
   const baselineField = pick(f, CONFIG.fields.baselineEnd);
-  const msDue = milestones.map((m) => m.due).filter(Boolean) as string[];
-  const baseline = (typeof baselineField === "string" && /^\d{4}-\d{2}-\d{2}$/.test(baselineField) ? baselineField : null) ?? overview?.due ?? (msDue.length ? msDue.sort().at(-1)! : null);
+  const clientDelivery =
+    asDate(pick(f, CONFIG.fields.clientDelivery)) ??
+    asDate(baselineField) ??
+    overview?.clientDelivery ??
+    overview?.due ??
+    null;
+  const msDue = milestones.map((m) => m.clientDelivery || m.due).filter(Boolean) as string[];
+  const baseline = asDate(baselineField) ?? clientDelivery ?? (msDue.length ? msDue.sort().at(-1)! : null);
   const openDue = [...openLeaf, ...milestones.filter((m) => !m.done)].map((t) => t.due).filter(Boolean) as string[];
-  const forecast = openDue.length ? openDue.sort().at(-1)! : null;
-  const slipWd = kind === "project" && baseline && forecast && forecast > baseline ? workdaysBetween(addDays(baseline, 1), forecast, holidays).length : kind === "project" && baseline && forecast ? 0 : null;
+  const forecastFromWork = openDue.length ? openDue.sort().at(-1)! : null;
+  const forecast =
+    forecastFromWork && baseline && forecastFromWork < baseline ? baseline : forecastFromWork ?? baseline;
+  const slipAgainst = clientDelivery ?? baseline;
+  const slipWd =
+    kind === "project" && slipAgainst && forecast && forecast > slipAgainst
+      ? workdaysBetween(addDays(slipAgainst, 1), forecast, holidays).length
+      : kind === "project" && slipAgainst && forecast
+        ? 0
+        : null;
 
   const wdSince = (d: string) => (d >= today ? 0 : workdaysBetween(addDays(d, 1), today, holidays).length);
-  const blocked = openLeaf.filter((t) => has(t, "blocked"));
+  const blocked = openLeaf.filter((t) => t.blocked || has(t, "blocked"));
   const overdue = openLeaf.filter((t) => t.due && t.due < today);
-  const readyQa = openLeaf.filter((t) => has(t, "ready for qa") && wdSince(t.updated) > 1);
-  const nextMilestone = milestones.filter((m) => !m.done && m.due).sort((a, b) => a.due!.localeCompare(b.due!))[0] ?? null;
+  const readyQa = openLeaf.filter((t) => t.readyQa || has(t, "ready for qa"));
+  const nextMilestone =
+    milestones
+      .filter((m) => !m.done && (m.clientDelivery || m.due))
+      .sort((a, b) => (a.clientDelivery || a.due)!.localeCompare((b.clientDelivery || b.due)!))[0] ?? null;
 
   const budgetAlert = budgetUsed !== null && budgetUsed >= CONFIG.budgetAlert && progress < CONFIG.budgetAlert && kind !== "support";
   const overOffer = offerH !== null && spentH > offerH;
   const longBlocked = blocked.some((t) => wdSince(t.updated) > CONFIG.blockedRedDays);
+  const pm =
+    (typeof pick(f, CONFIG.fields.pm) === "string" ? String(pick(f, CONFIG.fields.pm)) : null) ||
+    overview?.assignees[0]?.name ||
+    null;
+  const rags = {
+    scope: asRag(pick(f, CONFIG.fields.scopeRag)),
+    schedule: asRag(pick(f, CONFIG.fields.scheduleRag)),
+    budget: asRag(pick(f, CONFIG.fields.budgetRag)),
+    quality: asRag(pick(f, CONFIG.fields.qualityRag)),
+    risk: asRag(pick(f, CONFIG.fields.riskRag)),
+  };
+  let statusSummary: string | null = null;
+  if (overview?.statusUpdate) {
+    const lines = overview.statusUpdate.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const after = lines.slice(lines.findIndex((l) => /health:/i.test(l)) + 1).filter((l) => !/^status update/i.test(l));
+    statusSummary = after.slice(0, 2).join("\n") || null;
+  }
 
   // Health: PM-set value in ClickUp wins; otherwise computed with SOP v4 rules.
   const why: string[] = [];
@@ -163,8 +225,9 @@ function buildProject(key: string, all: Task[], today: string, holidays: Set<str
   if (longBlocked) why.push("blocked more than 3 working days");
   else if (blocked.length) why.push(`${blocked.length} blocked`);
   if (budgetAlert) why.push("budget alert: 80% of hours used, under 80% done");
+  if (overOffer && offerH !== null && spentH > offerH) why.push("hours above offer");
   if (overdue.length) why.push(`${overdue.length} overdue`);
-  if ((slipWd ?? 0) > CONFIG.slipRedDays || longBlocked) health = "Red";
+  if ((slipWd ?? 0) > CONFIG.slipRedDays || longBlocked || (offerH !== null && spentH > offerH)) health = "Red";
   else if (why.length) health = "Amber";
   const computedHealth = health;
   let healthSource: Project["healthSource"] = "Computed";
@@ -179,8 +242,10 @@ function buildProject(key: string, all: Task[], today: string, holidays: Set<str
 
   return {
     key, name, client, kind, overview, tasks, leaf, openLeaf, estH, doneEstH, progress, spentH, offerH, realH, budgetH, budgetUsed,
-    baseline, forecast, slipWd, blocked, overdue, readyQa, milestones, nextMilestone, risks, health, computedHealth, healthSource, why, budgetAlert, overOffer,
-    active: openLeaf.length > 0,
+    baseline, baselineStart, clientDelivery, forecast, slipWd, blocked, overdue, readyQa, milestones, nextMilestone, risks,
+    health, computedHealth, healthSource, why, budgetAlert, overOffer,
+    active: openLeaf.length > 0 || readyQa.length > 0,
+    pm, rags, statusSummary,
   };
 }
 
@@ -276,8 +341,28 @@ export function computePlanning(m: Model, nWeeks = 8) {
   return { weeks, rows, teamRows };
 }
 
+// ---------- Time categories (SOP v4) ----------
+export function timeCategory(entry: Entry, task: Task | undefined): TimeCategory {
+  const rules = CONFIG.timeCategory;
+  const list = (entry.listName || task?.listName || "").trim();
+  const space = entry.spaceId || task?.spaceId || "";
+  const name = (task?.name || entry.taskName || "").trim();
+  const tags = [...(entry.tags || []), ...(task?.tags || [])];
+  const ptype = task?.projectType || "";
+
+  if (tags.some((t) => rules.estimatingTag.test(t)) || space === CONFIG.intakeSpaceId) return "Estimating";
+  if (rules.supportList.test(list)) return "Support";
+  if (rules.presalesList.test(list)) return "Presales";
+  if (rules.projectManagementName.test(name)) return "Project management";
+  if (rules.rentResourcesType.test(ptype)) return "Rent Resources";
+  if (space === CONFIG.internalSpaceId) return "Internal";
+  if (task && space === CONFIG.clientsSpaceId) return "Delivery";
+  if (task && space && space !== CONFIG.intakeSpaceId) return "Delivery";
+  return "Unclassified";
+}
+
 // ---------- Time ----------
-export type EntryX = Entry & { project: string; projectKey: string; client: string; done: boolean };
+export type EntryX = Entry & { project: string; projectKey: string; client: string; done: boolean; category: TimeCategory };
 
 export function enrichEntries(m: Model): EntryX[] {
   return m.raw.entries.map((e) => {
@@ -290,6 +375,7 @@ export function enrichEntries(m: Model): EntryX[] {
       projectKey: proj?.key ?? `loc:${e.listId ?? "?"}`,
       client: t?.client ?? proj?.client ?? e.folderName ?? "—",
       done: Boolean(t?.done && e.date > t.updated),
+      category: timeCategory(e, t),
     };
   });
 }
@@ -434,6 +520,16 @@ export function qualityChecks(m: Model, ex: EntryX[]): Check[] {
   const clientEntries = ex.filter((e) => e.spaceId === CONFIG.clientsSpaceId);
   const nonBill = clientEntries.filter((e) => !e.billable);
   const noTask = ex.filter((e) => !e.taskId);
+  const datedNoWho = open.filter((t) => t.due && t.assignees.length === 0);
+  const noBaseline = m.projects.filter((p) => p.kind === "project" && p.active && (!p.baselineStart || !p.baseline));
+  const msNoDate = m.projects.flatMap((p) => p.milestones.filter((t) => !t.done && !t.clientDelivery && !t.due));
+  const blockedNoReason = open.filter((t) => (t.blocked || has(t, "blocked")) && !t.blockedReason);
+  const readyNoCheck = open.filter((t) => (t.readyQa || has(t, "ready for qa")) && t.checklistIncomplete > 0);
+  const unclassified = ex.filter((e) => e.category === "Unclassified");
+  const intakeUnqual = m.raw.tasks.filter(
+    (t) => t.spaceId === CONFIG.intakeSpaceId && has(t, "unqualified") && !t.done && wdSince(m, t.created) > CONFIG.unqualifiedDays,
+  );
+
   return [
     mk("est", "Open tasks without a Time Estimate", "Planned load, progress and capacity all depend on estimates.", open.filter((t) => t.estimateH <= 0), open.length, proj),
     mk("due", "Open tasks without a due date", "Tasks without dates are invisible to the capacity view.", open.filter((t) => !t.due), open.length, proj),
@@ -441,7 +537,28 @@ export function qualityChecks(m: Model, ex: EntryX[]): Check[] {
     mk("team", "Open tasks without TEAM", "Team views and team capacity use the TEAM field.", open.filter((t) => !t.team), open.length, proj),
     mk("client", "Open tasks without Client", "Client reports group by the Client field.", open.filter((t) => !t.client), open.length, proj),
     mk("unq", "Unqualified for more than 1 working day", "SOP v4: the PM qualifies new work within 1 working day.", unqual, Math.max(unqual.length, 1), (t) => `created ${t.created}`),
+    mk("req", "Requests unqualified over 1 working day", "Intake requests must be qualified within 1 working day.", intakeUnqual, Math.max(intakeUnqual.length, 1), (t) => `created ${t.created}`),
+    mk("datedwho", "Dated tasks without assignee", "A due date without an owner will slip unnoticed.", datedNoWho, open.length, proj),
+    mk("msdate", "Milestones without Client delivery date", "Leads plan from Client delivery dates.", msNoDate, Math.max(msNoDate.length, 1), proj),
+    {
+      id: "projdates",
+      label: "Projects without baseline start or end",
+      why: "Overview needs Baseline start and Baseline end / Client delivery date.",
+      count: noBaseline.length,
+      total: Math.max(m.projects.filter((p) => p.active).length, 1),
+      samples: noBaseline.slice(0, 8).map((p) => ({ name: p.name, url: p.overview?.url ?? "", detail: p.client })),
+    },
+    mk("blockreason", "Blocked tasks with empty Blocked reason", "Without a reason nobody knows what to chase.", blockedNoReason, Math.max(blockedNoReason.length, 1), proj),
+    mk("qacheck", "Ready for QA with unticked checklist items", "Send back until the checklist is complete.", readyNoCheck, Math.max(readyNoCheck.length, 1), (t) => `${t.checklistIncomplete} open`),
     mk("sup8", "Support tasks estimated over 8 hours", "SOP v4: over 8h is a project, not support.", supportOver8, Math.max(supportOver8.length, 1), (t) => `${t.estimateH}h`),
+    {
+      id: "unclass",
+      label: "Unclassified time entries",
+      why: "Every hour must land in a SOP time category.",
+      count: unclassified.length,
+      total: ex.length || 1,
+      samples: unclassified.slice(0, 8).map((e) => ({ name: e.taskName, url: "", detail: `${e.userName} · ${e.date} · ${e.hours}h` })),
+    },
     {
       id: "nonbill", label: "Client time entries marked non-billable", why: "SOP v4: client time is billable unless the PM records a reason.",
       count: nonBill.length, total: clientEntries.length || 1,
@@ -453,4 +570,102 @@ export function qualityChecks(m: Model, ex: EntryX[]): Check[] {
       samples: noTask.slice(0, 8).map((e) => ({ name: e.taskName, url: "", detail: `${e.userName} · ${e.date} · ${e.hours}h` })),
     },
   ];
+}
+
+// ---------- Project report (status page) ----------
+export type ProjectPhase = { name: string; task: Task; leaf: Task[]; estH: number; spentH: number; doneEstH: number; progress: number; start: string | null; due: string | null };
+export type ProjectReport = {
+  project: Project;
+  phases: ProjectPhase[];
+  openEstH: number;
+  changeRequests: Task[];
+  nextMilestones: Task[];
+  lateMilestones: Task[];
+};
+
+export function projectReport(m: Model, key: string): ProjectReport | null {
+  const project = m.projectByKey.get(key);
+  if (!project) return null;
+  const parents = project.tasks.filter((t) => project.tasks.some((c) => c.parent === t.id) || kindOf(t) === "phase");
+  const used = new Set<string>();
+  const phases: ProjectPhase[] = parents.map((p) => {
+    const leaf = project.leaf.filter((t) => t.parent === p.id || t.id === p.id);
+    leaf.forEach((t) => used.add(t.id));
+    const estH = leaf.reduce((s, t) => s + t.estimateH, 0);
+    const doneEstH = leaf.filter((t) => t.done).reduce((s, t) => s + t.estimateH, 0);
+    return {
+      name: p.name,
+      task: p,
+      leaf,
+      estH,
+      spentH: leaf.reduce((s, t) => s + t.spentH, 0),
+      doneEstH,
+      progress: estH > 0 ? doneEstH / estH : leaf.length ? leaf.filter((t) => t.done).length / leaf.length : 0,
+      start: p.start,
+      due: p.due,
+    };
+  });
+  const orphan = project.leaf.filter((t) => !used.has(t.id));
+  if (orphan.length) {
+    const estH = orphan.reduce((s, t) => s + t.estimateH, 0);
+    const doneEstH = orphan.filter((t) => t.done).reduce((s, t) => s + t.estimateH, 0);
+    phases.push({
+      name: "Other",
+      task: orphan[0],
+      leaf: orphan,
+      estH,
+      spentH: orphan.reduce((s, t) => s + t.spentH, 0),
+      doneEstH,
+      progress: estH > 0 ? doneEstH / estH : 0,
+      start: null,
+      due: null,
+    });
+  }
+  return {
+    project,
+    phases,
+    openEstH: project.openLeaf.reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0),
+    changeRequests: project.tasks.filter((t) => !t.done && (CONFIG.timeCategory.changeRequest.test(t.name) || t.tags.some((x) => CONFIG.timeCategory.changeRequest.test(x)))),
+    nextMilestones: project.milestones.filter((t) => !t.done && (t.clientDelivery || t.due) && (t.clientDelivery || t.due)! >= m.today),
+    lateMilestones: project.milestones.filter((t) => !t.done && (t.clientDelivery || t.due) && (t.clientDelivery || t.due)! < m.today),
+  };
+}
+
+// ---------- Playbook live counts ----------
+export type PlaybookCounts = Record<string, { label: string; count: number }>;
+
+export function playbookCounts(m: Model, ex: EntryX[], _person?: string, _role?: string): PlaybookCounts {
+  const open = m.leaf.filter((t) => !t.done && !has(t, "unqualified"));
+  const unqual = m.raw.tasks.filter((t) => has(t, "unqualified") && !t.done && wdSince(m, t.created) > CONFIG.unqualifiedDays);
+  const blocked = open.filter((t) => has(t, "blocked"));
+  const blockedOld = blocked.filter((t) => wdSince(m, t.updated) > CONFIG.blockedRedDays);
+  const readyQa = open.filter((t) => has(t, "ready for qa"));
+  const readyQaOld = readyQa.filter((t) => wdSince(m, t.updated) > 2);
+  const risks = m.projects.flatMap((p) => p.risks);
+  const milestones30 = m.projects.flatMap((p) => p.milestones.filter((x) => !x.done && x.due && diffDays(m.today, x.due) <= 30));
+  const healthBad = m.projects.filter((p) => p.active && (p.health === "Red" || p.health === "Amber"));
+  // ponytail: "missing weekly status" approximates Overview tasks not updated this week.
+  const week = weekStart(m.today);
+  const missingStatus = m.projects.filter((p) => p.active && (!p.overview || p.overview.updated < week)).length;
+  const quality = qualityChecks(m, ex).filter((c) => c.count > 0).length;
+
+  const coverage = (rangeId: RangeId) => {
+    const { from, to } = rangeDates(rangeId, m.today);
+    return timeSummary(m, ex, from, to).people.filter((p) => p.coverage !== null && p.coverage < CONFIG.coverageMin).length;
+  };
+
+  return {
+    unqualified: { label: "Unqualified over 1 day", count: unqual.length },
+    blocked: { label: "Blocked tasks", count: blocked.length },
+    blockedOld: { label: "Blocked over 3 days", count: blockedOld.length },
+    readyQa: { label: "Ready for QA", count: readyQa.length },
+    readyQaOld: { label: "Ready for QA over 2 days", count: readyQaOld.length },
+    risks: { label: "Open risks", count: risks.length },
+    milestones30: { label: "Milestones next 30 days", count: milestones30.length },
+    healthBad: { label: "Amber or Red projects", count: healthBad.length },
+    missingStatus: { label: "Projects without a status this week", count: missingStatus },
+    qualityGaps: { label: "Quality checks with gaps", count: quality },
+    timesheetsUnder: { label: "Timesheets under 90% this week", count: coverage("this-week") },
+    timesheetsUnderLastWeek: { label: "Timesheets under 90% last week", count: coverage("last-week") },
+  };
 }

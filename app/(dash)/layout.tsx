@@ -1,4 +1,5 @@
 import NavLinks from "@/components/NavLinks";
+import PageHelp from "@/components/playbook/PageHelp";
 import { getRaw } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,9 @@ export default async function DashLayout({ children }: { children: React.ReactNo
             <strong>Stale data.</strong> ClickUp could not be refreshed{raw.warning ? ` (${raw.warning})` : ""}. Showing the last successful fetch.
           </div>
         ) : null}
+        <div className="page-tools">
+          <PageHelp />
+        </div>
         {children}
       </main>
     </div>

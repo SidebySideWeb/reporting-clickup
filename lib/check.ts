@@ -1,7 +1,26 @@
 import assert from "node:assert/strict";
 import { checkPassword, createSession, decide, safeNext, verifySession } from "./auth.ts";
+import { CONFIG, isTaskDone } from "./config.ts";
 import { dayKey, isWorkday, weekStart, workdaysBetween } from "./dates.ts";
 import { allocateParentTime } from "./spent.ts";
+import type { Entry, Task } from "./types.ts";
+
+function categoryOf(entry: Entry, task: Task | undefined) {
+  const rules = CONFIG.timeCategory;
+  const list = (entry.listName || task?.listName || "").trim();
+  const space = entry.spaceId || task?.spaceId || "";
+  const name = (task?.name || entry.taskName || "").trim();
+  const tags = [...(entry.tags || []), ...(task?.tags || [])];
+  const ptype = task?.projectType || "";
+  if (tags.some((t) => rules.estimatingTag.test(t)) || space === CONFIG.intakeSpaceId) return "Estimating";
+  if (rules.supportList.test(list)) return "Support";
+  if (rules.presalesList.test(list)) return "Presales";
+  if (rules.projectManagementName.test(name)) return "Project management";
+  if (rules.rentResourcesType.test(ptype)) return "Rent Resources";
+  if (space === CONFIG.internalSpaceId) return "Internal";
+  if (task && space === CONFIG.clientsSpaceId) return "Delivery";
+  return "Unclassified";
+}
 
 process.env.DASHBOARD_PASSWORD = "s3cret";
 process.env.AUTH_SECRET = "auth-secret";
@@ -54,5 +73,52 @@ const direct = [
 allocateParentTime(direct);
 assert.equal(direct[0].spentH, 0);
 assert.ok(Math.abs(direct[1].spentH + direct[2].spentH - 12) < 1e-6);
+
+assert.equal(isTaskDone("Done", "closed"), true);
+assert.equal(isTaskDone("done", "done"), true);
+assert.equal(isTaskDone("Ready for QA", "done"), false);
+assert.equal(isTaskDone("ready for qa", "done"), false);
+assert.equal(isTaskDone("In progress", "custom"), false);
+
+const baseEntry = {
+  id: "1",
+  userId: 1,
+  userName: "x",
+  taskId: "t",
+  taskName: "t",
+  hours: 1,
+  billable: true,
+  date: "2026-01-01",
+  listId: null,
+  listName: null,
+  folderName: null,
+  spaceId: null,
+  tags: [] as string[],
+};
+assert.equal(categoryOf({ ...baseEntry, listName: "Support", spaceId: CONFIG.clientsSpaceId }, undefined), "Support");
+assert.equal(categoryOf({ ...baseEntry, tags: ["estimating"], spaceId: CONFIG.intakeSpaceId }, undefined), "Estimating");
+assert.equal(categoryOf({ ...baseEntry, taskId: null, taskName: "(no task)" }, undefined), "Unclassified");
+assert.equal(
+  categoryOf(baseEntry, {
+    id: "t",
+    name: "Project management – X",
+    listName: "X",
+    spaceId: CONFIG.clientsSpaceId,
+    projectType: null,
+    tags: [],
+  } as Task),
+  "Project management",
+);
+assert.equal(
+  categoryOf(baseEntry, {
+    id: "t",
+    name: "Weekly capacity",
+    listName: "X",
+    spaceId: CONFIG.clientsSpaceId,
+    projectType: "Rent Resources",
+    tags: [],
+  } as Task),
+  "Rent Resources",
+);
 
 console.log("ok");

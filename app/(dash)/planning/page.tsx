@@ -1,13 +1,13 @@
 import { Fragment } from "react";
 import { HeatCell, Kpi, RangeNav } from "@/components/ui";
 import { CONFIG } from "@/lib/config";
-import { fmtDate, fmtH } from "@/lib/dates";
+import { addDays, fmtDate, fmtH, weekStart } from "@/lib/dates";
 import { computePlanning } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 export default async function Planning({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
   const { team = "all" } = await searchParams;
-  const { m } = await snapshot();
+  const { m, ex } = await snapshot();
   const p = computePlanning(m, 8);
   const rows = p.rows.filter((r) => team === "all" || r.team === team);
   const teams = [...new Set(rows.map((r) => r.team))];
@@ -16,6 +16,22 @@ export default async function Planning({ searchParams }: { searchParams: Promise
   const overWeeks = next4.reduce((s, t) => s + t.cells.filter((c) => c.free < 0).length, 0);
   const unscheduled = rows.reduce((s, r) => s + r.unscheduled, 0);
   const wipFlag = rows.filter((r) => r.inProgress > 2).length;
+  const unassignedOpen = m.leaf.filter((t) => !t.done && t.estimateH > 0 && t.assignees.length === 0);
+  const unassignedByTeam = CONFIG.teams.map((tm) => ({
+    team: tm,
+    hours: unassignedOpen.filter((t) => t.team === tm).reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0),
+    count: unassignedOpen.filter((t) => t.team === tm).length,
+  }));
+  const ws = weekStart(m.today);
+  const we = addDays(ws, 6);
+  const rentRows = m.people
+    .filter((person) => person.rentResources)
+    .map((person) => {
+      const weekH = ex
+        .filter((e) => e.userId === person.id && e.date >= ws && e.date <= we && e.category === "Rent Resources")
+        .reduce((s, e) => s + e.hours, 0);
+      return { person, contracted: person.contractedHours, weekH };
+    });
 
   return (
     <>
@@ -93,8 +109,51 @@ export default async function Planning({ searchParams }: { searchParams: Promise
         <span><i style={{ background: "var(--tint-good)", border: "1px solid var(--line)" }} />60–100% (ok)</span>
         <span><i style={{ background: "var(--tint-crit)", border: "1px solid var(--line)" }} />Over 100%</span>
       </div>
+      <section className="block">
+        <div className="card table-wrap">
+          <h2>Unassigned hours (open estimate, no assignee)</h2>
+          <table>
+            <thead><tr><th>Team</th><th className="num">Tasks</th><th className="num">Remaining h</th></tr></thead>
+            <tbody>
+              {unassignedByTeam.map((r) => (
+                <tr key={r.team}>
+                  <td>{r.team}</td>
+                  <td className="num">{r.count}</td>
+                  <td className={`num ${r.hours > 0 ? "flag" : ""}`}>{fmtH(r.hours)}h</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="block">
+        <div className="card table-wrap">
+          <h2>Rent Resources coverage</h2>
+          {!rentRows.length ? (
+            <p className="muted">No rented people in <code>config/capacity.json</code> (set <code>rentResources: true</code> and <code>contractedHours</code>).</p>
+          ) : (
+            <table>
+              <thead><tr><th>Person</th><th className="num">Contracted / week</th><th className="num">Tracked on capacity task this week</th><th className="num">Coverage</th></tr></thead>
+              <tbody>
+                {rentRows.map(({ person, contracted, weekH }) => (
+                  <tr key={person.id}>
+                    <td>{person.name}</td>
+                    <td className="num">{fmtH(contracted)}h</td>
+                    <td className="num">{fmtH(weekH)}h</td>
+                    <td className={`num ${contracted && weekH / contracted < CONFIG.coverageMin ? "flag" : ""}`}>
+                      {contracted ? `${Math.round((weekH / contracted) * 100)}%` : "–"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
       <p className="small" style={{ marginTop: 10 }}>
-        Each cell shows planned load / plannable hours (80% of capacity). Planned load = remaining Time Estimate of open tasks (including QA and PM tasks), spread evenly over the working days between start (or today) and due date. Overdue tasks count in the current week. Capacity comes from <code>config/capacity.json</code>: 40 h/week unless set, minus holidays and leave.
+        Each cell shows planned load / plannable hours (80% of capacity). Planned load = remaining Time Estimate of open tasks, spread evenly over working days between start (or today) and due. Capacity comes from <code>config/capacity.json</code>.
       </p>
     </>
   );

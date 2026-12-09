@@ -6,9 +6,10 @@ export type Task = {
   url: string;
   status: string;
   statusType: string; // ClickUp status.type: open | custom | done | closed | unstarted
-  done: boolean;
+  done: boolean; // true only for Done/Closed — Ready for QA is open
   closed: boolean;
   blocked: boolean;
+  readyQa: boolean;
   assignees: { id: number; name: string }[];
   start: string | null; // YYYY-MM-DD
   due: string | null;
@@ -17,7 +18,7 @@ export type Task = {
   created: string;
   updated: string;
   parent: string | null;
-  typeName: string; // "Task" | "Milestone" | "Overview" | "Risk" | ...
+  typeName: string; // "Task" | "Milestone" | "Overview" | "Project" | "Risk" | "Phase" | ...
   tags: string[];
   listId: string;
   projectKey: string;
@@ -29,7 +30,12 @@ export type Task = {
   client: string | null;
   projectType: string | null;
   qa: boolean | null;
-  fields: Record<string, string | number | boolean | null>; // all custom fields by lower-case name
+  blockedReason: string | null;
+  clientDelivery: string | null;
+  dependencies: string[]; // task ids this is blocked by
+  statusUpdate: string | null; // latest STATUS UPDATE comment body
+  checklistIncomplete: number; // unticked checklist items when known
+  fields: Record<string, string | number | boolean | null>;
 };
 
 export type Entry = {
@@ -45,7 +51,18 @@ export type Entry = {
   listName: string | null;
   folderName: string | null;
   spaceId: string | null;
+  tags: string[];
 };
+
+export type TimeCategory =
+  | "Delivery"
+  | "Support"
+  | "Estimating"
+  | "Presales"
+  | "Project management"
+  | "Rent Resources"
+  | "Internal"
+  | "Unclassified";
 
 export type RawData = {
   members: Member[];

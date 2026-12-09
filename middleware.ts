@@ -4,6 +4,16 @@ import { COOKIE, decide, verifySession } from "@/lib/auth";
 // Password gate for every page and API route. Only /login and /api/login stay open.
 // _next and the favicon are excluded by the matcher below.
 export async function middleware(req: NextRequest) {
+  // Vercel Cron calls /api/snapshot with Authorization: Bearer CRON_SECRET (or x-vercel-cron).
+  if (req.nextUrl.pathname === "/api/snapshot") {
+    const secret = process.env.CRON_SECRET;
+    const auth = req.headers.get("authorization");
+    const vercelCron = req.headers.get("x-vercel-cron");
+    if ((secret && auth === `Bearer ${secret}`) || vercelCron === "1") {
+      return NextResponse.next();
+    }
+  }
+
   const d = decide({
     pathname: req.nextUrl.pathname,
     search: req.nextUrl.search,

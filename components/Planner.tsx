@@ -1,8 +1,9 @@
 "use client";
 import { useMemo, useState } from "react";
 
-type TeamFree = { team: string; weeks: number[] }; // free plannable hours per week (80% rule), same order as `weeks`
+type TeamFree = { team: string; weeks: number[]; plan: number[]; people: number }; // free plannable hours per week (80% rule)
 const GATES = ["Design", "Development", "QA"] as const;
+const PLANNER_WEEKS = 12;
 const fmt = (k: string) => k.split("-").reverse().slice(0, 2).join("/");
 const addDays = (k: string, n: number) => new Date(Date.parse(k + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const h1 = (n: number) => (Math.round(n * 10) / 10).toString();
@@ -71,7 +72,7 @@ export default function Planner({ weeks, free, today }: { weeks: string[]; free:
 
       <div className="grid">
         <div className="card">
-          <h2>{plan.fits ? "If we sign now" : "Does not fit in the planning horizon (12 weeks)"}</h2>
+          <h2>{plan.fits ? "If we sign now" : `Does not fit in the planning horizon (${PLANNER_WEEKS} weeks)`}</h2>
           {plan.fits && startDate && delivery ? (
             <div className="grid kpis" style={{ marginTop: 10 }}>
               <div className="kpi"><div className="label">Earliest start</div><div className="value">{fmt(startDate)}</div></div>
@@ -80,7 +81,21 @@ export default function Planner({ weeks, free, today }: { weeks: string[]; free:
             </div>
           ) : (
             <p className="muted" style={{ marginTop: 8 }}>
-              Not enough free capacity in the 8-week horizon at these shares. Raise the weekly share, reduce hours, or move commitments (see Capacity & workload).
+              {(() => {
+                const blocked = plan.out.filter((o) => o.left > 0.01);
+                if (!blocked.length) return "Not enough free capacity in this horizon at these shares. Raise the weekly share, reduce hours, or move commitments (see Capacity & workload).";
+                return blocked
+                  .map((o) => {
+                    const row = free.find((x) => x.team === o.team);
+                    const cap = row?.plan.reduce((s, n) => s + n, 0) ?? 0;
+                    if (!row || row.people === 0 || cap <= 0) {
+                      return `${o.team} has no plannable capacity in the ${PLANNER_WEEKS}-week horizon.`;
+                    }
+                    const room = row.weeks.findIndex((v) => v > 0.01);
+                    return `${o.team} is short ${h1(o.left)}h${room >= 0 ? `; room from week of ${fmt(weeks[room])}` : " in this horizon"}.`;
+                  })
+                  .join(" ");
+              })()}
             </p>
           )}
           <p className="small" style={{ marginTop: 8 }}>
@@ -106,7 +121,13 @@ export default function Planner({ weeks, free, today }: { weeks: string[]; free:
                     <td>{o.team}</td>
                     {o.alloc.map((a, i) => (
                       <td key={i} className="num" title={`Free plannable: ${h1(f[i] ?? 0)}h`} style={a > 0 ? { background: "var(--tint-low)" } : (f[i] ?? 0) <= 0 ? { color: "var(--text-3)" } : undefined}>
-                        {a > 0 ? h1(a) : (f[i] ?? 0) <= 0 ? "full" : "–"}
+                        {a > 0
+                          ? h1(a)
+                          : (free.find((x) => x.team === o.team)?.people ?? 0) === 0 || (free.find((x) => x.team === o.team)?.plan[i] ?? 0) <= 0
+                            ? "no capacity"
+                            : (f[i] ?? 0) <= 0
+                              ? "full"
+                              : "–"}
                       </td>
                     ))}
                     <td className={`num ${o.left > 0.01 ? "flag" : ""}`}>{o.left > 0.01 ? `${h1(o.left)}h` : "–"}</td>
@@ -120,7 +141,7 @@ export default function Planner({ weeks, free, today }: { weeks: string[]; free:
               </tr>
             </tbody>
           </table>
-          <p className="small" style={{ marginTop: 8 }}>"full" = the team has no free plannable hours that week.</p>
+          <p className="small" style={{ marginTop: 8 }}>"full" = the team has people but no free plannable hours that week. "no capacity" = no plannable hours at all.</p>
         </div>
       </div>
     </div>

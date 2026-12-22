@@ -1,4 +1,4 @@
-import { CONFIG, isTaskDone } from "./config";
+import { CONFIG, canonicalTeam, isTaskDone } from "./config";
 import { dayKey } from "./dates";
 import { allocateParentTime } from "./spent";
 import type { Entry, Member, Task } from "./types";
@@ -200,7 +200,7 @@ function normTask(t: CuTask, types: Map<number, string>, seen: Map<string, strin
     folderId,
     folderName: t.folder?.hidden ? null : t.folder?.name ?? null,
     spaceId,
-    team: asStr(pick(fields, CONFIG.fields.team)),
+    team: canonicalTeam(asStr(pick(fields, CONFIG.fields.team))),
     client: asStr(pick(fields, CONFIG.fields.client)),
     projectType: asStr(pick(fields, CONFIG.fields.projectType)),
     qa: qa === null ? null : Boolean(qa),

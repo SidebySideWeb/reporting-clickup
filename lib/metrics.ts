@@ -1,7 +1,7 @@
 import capacityCfg from "../config/capacity.json";
 import { pick } from "./clickup";
-import { CONFIG, taskKind, teamFromCapacity } from "./config";
-import { addDays, dow, diffDays, isWorkday, today as todayKey, weekStart, workdaysBetween } from "./dates";
+import { CONFIG, canonicalTeam, isExcludedList, sameTeam, taskKind, teamFromCapacity } from "./config";
+import { addDays, diffDays, isWorkday, today as todayKey, weekStart, workdaysBetween } from "./dates";
 import type { Entry, RawData, Task, TimeCategory } from "./types";
 
 // ---------- Model ----------
@@ -76,6 +76,12 @@ const kindOf = (t: Task) => {
 };
 export const isWork = (t: Task) => kindOf(t) === "task";
 export const has = (t: Task, s: string) => t.status.toLowerCase().includes(s); // used by pages for status filters
+export const WORK_ITEMS_HINT = "open work items, excluding phases, milestones, templates";
+
+/** Open leaf work: not Phase / Project / Milestone, not templates. Includes Unqualified. */
+export function workItems(m: Model): Task[] {
+  return m.leaf.filter((t) => !t.done && isWork(t) && !isExcludedList(t));
+}
 const toNum = (v: unknown) => (v === null || v === undefined || v === "" || isNaN(Number(v)) ? null : Number(v));
 
 export function projectKeyOf(t: Task) {
@@ -92,10 +98,12 @@ export function buildModel(raw: RawData): Model {
 
   const teamVotes = new Map<number, Map<string, number>>();
   for (const t of raw.tasks) {
-    if (!t.team) continue;
+    const team = canonicalTeam(t.team);
+    if (!team) continue;
+    t.team = team;
     for (const a of t.assignees) {
       const m = teamVotes.get(a.id) ?? new Map();
-      m.set(t.team, (m.get(t.team) ?? 0) + 1);
+      m.set(team, (m.get(team) ?? 0) + 1);
       teamVotes.set(a.id, m);
     }
   }
@@ -111,7 +119,7 @@ export function buildModel(raw: RawData): Model {
       id: m.id,
       name: m.name,
       email: m.email,
-      team: teamFromCapacity(c) ?? votes[0]?.[0] ?? "Unassigned",
+      team: canonicalTeam(teamFromCapacity(c) ?? votes[0]?.[0]) ?? "Unassigned",
       weeklyHours: weekly,
       contractedHours: c.contractedHours ?? weekly,
       rentResources: Boolean(c.rentResources),
@@ -123,6 +131,7 @@ export function buildModel(raw: RawData): Model {
 
   const groups = new Map<string, Task[]>();
   for (const t of raw.tasks) {
+    if (isExcludedList(t)) continue;
     const k = projectKeyOf(t);
     (groups.get(k) ?? groups.set(k, []).get(k)!).push(t);
   }
@@ -266,17 +275,28 @@ const nextWorkday = (k: string, h: Set<string>) => {
 };
 
 export type LoadCell = { cap: number; plan: number; load: number; free: number };
-export type PlanningRow = { key: string; name: string; team: string; cells: LoadCell[]; unscheduled: number; inProgress: number };
+export type PlanningRow = {
+  key: string;
+  name: string;
+  team: string;
+  cells: LoadCell[];
+  unscheduled: number;
+  overdueH: number;
+  overdueN: number;
+  inProgress: number;
+};
 
 export function computePlanning(m: Model, nWeeks = 8) {
   const weeks = Array.from({ length: nWeeks }, (_, i) => addDays(weekStart(m.today), 7 * i));
   const load = new Map<string, number[]>();
   const unsched = new Map<string, number>();
+  const overdueH = new Map<string, number>();
+  const overdueN = new Map<string, number>();
   const bump = (key: string, wi: number, h: number) => {
     const a = load.get(key) ?? load.set(key, Array(nWeeks).fill(0)).get(key)!;
     a[wi] += h;
   };
-  const open = m.leaf.filter((t) => !t.done && !has(t, "unqualified"));
+  const open = workItems(m).filter((t) => !has(t, "unqualified"));
   for (const t of open) {
     const rem = Math.max(0, t.estimateH - t.spentH);
     if (rem <= 0) continue;
@@ -284,6 +304,14 @@ export function computePlanning(m: Model, nWeeks = 8) {
     const share = rem / who.length;
     if (!t.due) {
       who.forEach((w) => unsched.set(w, (unsched.get(w) ?? 0) + share));
+      continue;
+    }
+    // Overdue work stays out of this week's planned load.
+    if (t.due < m.today) {
+      who.forEach((w) => {
+        overdueH.set(w, (overdueH.get(w) ?? 0) + share);
+        overdueN.set(w, (overdueN.get(w) ?? 0) + 1);
+      });
       continue;
     }
     const s = t.start && t.start > m.today ? t.start : m.today;
@@ -297,15 +325,17 @@ export function computePlanning(m: Model, nWeeks = 8) {
     }
   }
   const wip = new Map<string, number>();
-  for (const t of m.leaf) if (!t.done && has(t, "in progress")) t.assignees.forEach((a) => wip.set(String(a.id), (wip.get(String(a.id)) ?? 0) + 1));
+  for (const t of workItems(m)) if (has(t, "in progress")) t.assignees.forEach((a) => wip.set(String(a.id), (wip.get(String(a.id)) ?? 0) + 1));
 
   const rows: PlanningRow[] = m.people.map((p) => {
     const l = load.get(String(p.id)) ?? Array(nWeeks).fill(0);
     return {
       key: String(p.id),
       name: p.name,
-      team: p.team,
+      team: canonicalTeam(p.team) ?? p.team,
       unscheduled: unsched.get(String(p.id)) ?? 0,
+      overdueH: overdueH.get(String(p.id)) ?? 0,
+      overdueN: overdueN.get(String(p.id)) ?? 0,
       inProgress: wip.get(String(p.id)) ?? 0,
       cells: weeks.map((w, i) => {
         const cap = capacityBetween(m, p, w, addDays(w, 6));
@@ -321,16 +351,20 @@ export function computePlanning(m: Model, nWeeks = 8) {
       name: "Unassigned work",
       team: "—",
       unscheduled: unsched.get("unassigned") ?? 0,
+      overdueH: overdueH.get("unassigned") ?? 0,
+      overdueN: overdueN.get("unassigned") ?? 0,
       inProgress: 0,
       cells: weeks.map((_, i) => ({ cap: 0, plan: 0, load: un?.[i] ?? 0, free: -(un?.[i] ?? 0) })),
     });
   }
-  const teams = [...new Set(rows.filter((r) => r.team !== "—").map((r) => r.team))];
+  const teams = [...new Set([...CONFIG.teams, ...rows.filter((r) => r.team !== "—").map((r) => r.team)])];
   const teamRows = teams.map((team) => {
-    const rs = rows.filter((r) => r.team === team);
+    const rs = rows.filter((r) => sameTeam(r.team, team));
     return {
       team,
       people: rs.length,
+      overdueH: rs.reduce((s, r) => s + r.overdueH, 0),
+      overdueN: rs.reduce((s, r) => s + r.overdueN, 0),
       cells: weeks.map((_, i) => {
         const cap = rs.reduce((s, r) => s + r.cells[i].cap, 0);
         const load = rs.reduce((s, r) => s + r.cells[i].load, 0);
@@ -338,7 +372,8 @@ export function computePlanning(m: Model, nWeeks = 8) {
       }),
     };
   });
-  return { weeks, rows, teamRows };
+  const overdueHours = rows.reduce((s, r) => s + r.overdueH, 0);
+  return { weeks, rows, teamRows, overdueHours };
 }
 
 // ---------- Time categories (SOP v4) ----------
@@ -415,6 +450,17 @@ const agg = (map: Map<string, Agg>, key: string, name: string, h: number, b: boo
 };
 const sorted = (m: Map<string, Agg>) => [...m.values()].sort((a, b) => b.hours - a.hours);
 
+/** Last 9 weeks of entries, independent of the selected report range. */
+export function weeklyTrend(ex: EntryX[], today: string) {
+  const w0 = addDays(weekStart(today), -56);
+  return Array.from({ length: 9 }, (_, i) => {
+    const ws = addDays(w0, 7 * i);
+    const we = addDays(ws, 6);
+    const rs = ex.filter((e) => e.date >= ws && e.date <= we);
+    return { week: ws, hours: rs.reduce((s, e) => s + e.hours, 0), billable: rs.filter((e) => e.billable).reduce((s, e) => s + e.hours, 0) };
+  });
+}
+
 export function timeSummary(m: Model, ex: EntryX[], from: string, to: string) {
   const inR = ex.filter((e) => e.date >= from && e.date <= to);
   const byClient = new Map<string, Agg>();
@@ -445,6 +491,8 @@ export function timeSummary(m: Model, ex: EntryX[], from: string, to: string) {
     const noTime = days.filter((d) => !perDay.get(d));
     const low = days.filter((d) => (perDay.get(d) ?? 0) > 0 && perDay.get(d)! < 4);
     const high = [...perDay.entries()].filter(([, h]) => h > 10);
+    const maxDay = Math.max(0, ...perDay.values());
+    const bulk = mine.some((e) => e.hours > 8) || (tracked > 0 && maxDay / tracked > 0.4);
     return {
       person: p,
       tracked,
@@ -457,18 +505,12 @@ export function timeSummary(m: Model, ex: EntryX[], from: string, to: string) {
       noTimeDays: noTime.length,
       lowDays: low.length,
       highDays: high.length,
+      bulk,
       onDone: mine.filter((e) => e.done).length,
     };
   });
 
-  // weekly trend: last 9 weeks
-  const w0 = addDays(weekStart(m.today), -56);
-  const trend = Array.from({ length: 9 }, (_, i) => {
-    const ws = addDays(w0, 7 * i);
-    const we = addDays(ws, 6);
-    const rs = ex.filter((e) => e.date >= ws && e.date <= we);
-    return { week: ws, hours: rs.reduce((s, e) => s + e.hours, 0), billable: rs.filter((e) => e.billable).reduce((s, e) => s + e.hours, 0) };
-  });
+  const trend = weeklyTrend(ex, m.today);
 
   return {
     total,
@@ -487,14 +529,21 @@ export function wdSince(m: Model, d: string) {
   return d >= m.today ? 0 : workdaysBetween(addDays(d, 1), m.today, m.holidays).length;
 }
 export function risksSummary(m: Model, ex: EntryX[]) {
-  const open = m.leaf.filter((t) => !t.done && !has(t, "unqualified"));
+  const open = workItems(m).filter((t) => !has(t, "unqualified"));
   const last3 = new Set(workdaysBetween(addDays(m.today, -6), m.today, m.holidays).slice(-3));
   const recent = new Set(ex.filter((e) => last3.has(e.date) && e.taskId).map((e) => e.taskId));
   const proj = (t: Task) => m.projectByKey.get(projectKeyOf(t))?.name ?? "";
   const mapT = (t: Task) => ({ t, project: proj(t), age: wdSince(m, t.updated) });
   const milestones = m.projects
-    .flatMap((p) => p.milestones.filter((x) => !x.done && x.due).map((x) => ({ t: x, project: p.name, client: p.client, days: diffDays(m.today, x.due!), late: p.slipWd !== null && p.slipWd > 0 })))
-    .sort((a, b) => a.t.due!.localeCompare(b.t.due!));
+    .flatMap((p) =>
+      p.milestones
+        .filter((x) => !x.done && (x.clientDelivery || x.due))
+        .map((x) => {
+          const date = (x.clientDelivery || x.due)!;
+          return { t: x, project: p.name, client: p.client, days: diffDays(m.today, date), late: p.slipWd !== null && p.slipWd > 0, date };
+        }),
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
   return {
     blocked: open.filter((t) => has(t, "blocked")).map(mapT).sort((a, b) => b.age - a.age),
     overdue: open.filter((t) => t.due && t.due < m.today).map((t) => ({ ...mapT(t), late: diffDays(t.due!, m.today) })).sort((a, b) => b.late - a.late),
@@ -507,65 +556,101 @@ export function risksSummary(m: Model, ex: EntryX[]) {
 }
 
 // ---------- Data quality (X12) ----------
-export type Check = { id: string; label: string; why: string; count: number; total: number; samples: { name: string; url: string; detail: string }[] };
+export type CheckOwner = "PM" | "Lead" | "Team";
+export type Check = {
+  id: string;
+  label: string;
+  why: string;
+  owner: CheckOwner;
+  count: number;
+  total: number;
+  samples: { name: string; url: string; detail: string }[];
+};
 export function qualityChecks(m: Model, ex: EntryX[]): Check[] {
-  const open = m.leaf.filter((t) => !t.done);
-  const mk = (id: string, label: string, why: string, list: Task[], total: number, detail: (t: Task) => string): Check => ({
-    id, label, why, count: list.length, total,
+  const open = workItems(m);
+  const mk = (id: string, label: string, why: string, owner: CheckOwner, list: Task[], total: number, detail: (t: Task) => string): Check => ({
+    id, label, why, owner, count: list.length, total,
     samples: list.slice(0, 8).map((t) => ({ name: t.name, url: t.url, detail: detail(t) })),
   });
   const proj = (t: Task) => m.projectByKey.get(projectKeyOf(t))?.name ?? "";
+  const live = (t: Task) => !isExcludedList(t);
   const supportOver8 = open.filter((t) => m.projectByKey.get(projectKeyOf(t))?.kind === "support" && t.estimateH > 8);
-  const unqual = m.raw.tasks.filter((t) => has(t, "unqualified") && !t.done && wdSince(m, t.created) > 1);
+  const unqual = m.raw.tasks.filter((t) => live(t) && has(t, "unqualified") && !t.done && isWork(t) && wdSince(m, t.created) > 1);
   const clientEntries = ex.filter((e) => e.spaceId === CONFIG.clientsSpaceId);
   const nonBill = clientEntries.filter((e) => !e.billable);
   const noTask = ex.filter((e) => !e.taskId);
   const datedNoWho = open.filter((t) => t.due && t.assignees.length === 0);
-  const noBaseline = m.projects.filter((p) => p.kind === "project" && p.active && (!p.baselineStart || !p.baseline));
-  const msNoDate = m.projects.flatMap((p) => p.milestones.filter((t) => !t.done && !t.clientDelivery && !t.due));
+  const noBaseline = m.projects.filter((p) => p.kind === "project" && p.active && p.overview && (!p.baselineStart || !p.baseline));
+  const noOverview = m.projects.filter((p) => p.kind === "project" && p.active && !p.overview);
+  const msNoDate = m.projects.flatMap((p) => p.milestones.filter((t) => !t.done && !t.clientDelivery));
   const blockedNoReason = open.filter((t) => (t.blocked || has(t, "blocked")) && !t.blockedReason);
+  const readyOld = open.filter((t) => (t.readyQa || has(t, "ready for qa")) && wdSince(m, t.updated) > CONFIG.readyQaWarnDays);
   const readyNoCheck = open.filter((t) => (t.readyQa || has(t, "ready for qa")) && t.checklistIncomplete > 0);
+  const estNoTeam = open.filter((t) => t.estimateH > 0 && !t.team);
+  const overviewNoPm = m.projects.filter((p) => p.active && p.overview && !p.pm).map((p) => p.overview!);
+  const offerEmpty = m.projects.filter((p) => p.kind === "project" && p.active && p.overview && p.offerH === null).map((p) => p.overview!);
+  const rateEmpty = m.projects
+    .filter((p) => p.kind === "project" && p.active && p.overview && pick(p.overview.fields, CONFIG.fields.hourlyRate) == null)
+    .map((p) => p.overview!);
   const unclassified = ex.filter((e) => e.category === "Unclassified");
   const intakeUnqual = m.raw.tasks.filter(
     (t) => t.spaceId === CONFIG.intakeSpaceId && has(t, "unqualified") && !t.done && wdSince(m, t.created) > CONFIG.unqualifiedDays,
   );
 
   return [
-    mk("est", "Open tasks without a Time Estimate", "Planned load, progress and capacity all depend on estimates.", open.filter((t) => t.estimateH <= 0), open.length, proj),
-    mk("due", "Open tasks without a due date", "Tasks without dates are invisible to the capacity view.", open.filter((t) => !t.due), open.length, proj),
-    mk("who", "Open tasks without an assignee", "Workload cannot be attributed to a person.", open.filter((t) => t.assignees.length === 0), open.length, proj),
-    mk("team", "Open tasks without TEAM", "Team views and team capacity use the TEAM field.", open.filter((t) => !t.team), open.length, proj),
-    mk("client", "Open tasks without Client", "Client reports group by the Client field.", open.filter((t) => !t.client), open.length, proj),
-    mk("unq", "Unqualified for more than 1 working day", "SOP v4: the PM qualifies new work within 1 working day.", unqual, Math.max(unqual.length, 1), (t) => `created ${t.created}`),
-    mk("req", "Requests unqualified over 1 working day", "Intake requests must be qualified within 1 working day.", intakeUnqual, Math.max(intakeUnqual.length, 1), (t) => `created ${t.created}`),
-    mk("datedwho", "Dated tasks without assignee", "A due date without an owner will slip unnoticed.", datedNoWho, open.length, proj),
-    mk("msdate", "Milestones without Client delivery date", "Leads plan from Client delivery dates.", msNoDate, Math.max(msNoDate.length, 1), proj),
+    mk("est", "Open tasks without a Time Estimate", "Planned load, progress and capacity all depend on estimates.", "Lead", open.filter((t) => t.estimateH <= 0), open.length, proj),
+    mk("due", "Open tasks without a due date", "Tasks without dates are invisible to the capacity view.", "Lead", open.filter((t) => !t.due), open.length, proj),
+    mk("who", "Open tasks without an assignee", "Workload cannot be attributed to a person.", "Lead", open.filter((t) => t.assignees.length === 0), open.length, proj),
+    mk("team", "Open tasks without TEAM", "Team views and team capacity use the TEAM field.", "Lead", open.filter((t) => !t.team), open.length, proj),
+    mk("estteam", "Tasks with a time estimate but no TEAM", "Estimated hours without a team never land on a capacity row.", "Lead", estNoTeam, open.length, proj),
+    mk("client", "Open tasks without Client", "Client reports group by the Client field.", "PM", open.filter((t) => !t.client), open.length, proj),
+    mk("unq", "Unqualified for more than 1 working day", "SOP v4: the PM qualifies new work within 1 working day.", "PM", unqual, Math.max(unqual.length, 1), (t) => `created ${t.created}`),
+    mk("req", "Requests unqualified over 1 working day", "Intake requests must be qualified within 1 working day.", "PM", intakeUnqual, Math.max(intakeUnqual.length, 1), (t) => `created ${t.created}`),
+    mk("datedwho", "Dated tasks without assignee", "A due date without an owner will slip unnoticed.", "Lead", datedNoWho, open.length, proj),
+    mk("msdate", "Milestones without Client delivery date", "Leads plan from Client delivery dates.", "PM", msNoDate, Math.max(msNoDate.length, 1), proj),
+    {
+      id: "nooverview",
+      label: "Projects without an Overview task",
+      why: "PM, RAGs, baseline and offer hours live on the Overview task.",
+      owner: "PM",
+      count: noOverview.length,
+      total: Math.max(m.projects.filter((p) => p.kind === "project" && p.active).length, 1),
+      samples: noOverview.slice(0, 8).map((p) => ({ name: p.name, url: "", detail: p.client })),
+    },
     {
       id: "projdates",
       label: "Projects without baseline start or end",
       why: "Overview needs Baseline start and Baseline end / Client delivery date.",
+      owner: "PM",
       count: noBaseline.length,
       total: Math.max(m.projects.filter((p) => p.active).length, 1),
       samples: noBaseline.slice(0, 8).map((p) => ({ name: p.name, url: p.overview?.url ?? "", detail: p.client })),
     },
-    mk("blockreason", "Blocked tasks with empty Blocked reason", "Without a reason nobody knows what to chase.", blockedNoReason, Math.max(blockedNoReason.length, 1), proj),
-    mk("qacheck", "Ready for QA with unticked checklist items", "Send back until the checklist is complete.", readyNoCheck, Math.max(readyNoCheck.length, 1), (t) => `${t.checklistIncomplete} open`),
-    mk("sup8", "Support tasks estimated over 8 hours", "SOP v4: over 8h is a project, not support.", supportOver8, Math.max(supportOver8.length, 1), (t) => `${t.estimateH}h`),
+    mk("nopm", "Overview tasks with no PM", "The register and status page show the PM from Overview.", "PM", overviewNoPm, Math.max(overviewNoPm.length, 1), proj),
+    mk("offer", "Offer hours empty", "Budget Red uses offer hours on the Overview task.", "PM", offerEmpty, Math.max(offerEmpty.length, 1), proj),
+    mk("rate", "Hourly rate empty on a billable project", "Cost views need a rate on billable Overview tasks.", "PM", rateEmpty, Math.max(rateEmpty.length, 1), proj),
+    mk("blockreason", "Blocked tasks with empty Blocked reason", "Without a reason nobody knows what to chase.", "Team", blockedNoReason, Math.max(blockedNoReason.length, 1), proj),
+    mk("readyold", "Ready for QA longer than 2 working days", "QA should clear the queue within 2 working days.", "Lead", readyOld, Math.max(readyOld.length, 1), (t) => `${wdSince(m, t.updated)} wd`),
+    mk("qacheck", "Ready for QA with unticked checklist items", "Send back until the checklist is complete.", "Team", readyNoCheck, Math.max(readyNoCheck.length, 1), (t) => `${t.checklistIncomplete} open`),
+    mk("sup8", "Support tasks estimated over 8 hours", "SOP v4: over 8h is a project, not support.", "PM", supportOver8, Math.max(supportOver8.length, 1), (t) => `${t.estimateH}h`),
     {
       id: "unclass",
       label: "Unclassified time entries",
       why: "Every hour must land in a SOP time category.",
+      owner: "Team",
       count: unclassified.length,
       total: ex.length || 1,
       samples: unclassified.slice(0, 8).map((e) => ({ name: e.taskName, url: "", detail: `${e.userName} · ${e.date} · ${e.hours}h` })),
     },
     {
       id: "nonbill", label: "Client time entries marked non-billable", why: "SOP v4: client time is billable unless the PM records a reason.",
+      owner: "PM",
       count: nonBill.length, total: clientEntries.length || 1,
       samples: nonBill.slice(0, 8).map((e) => ({ name: e.taskName, url: "", detail: `${e.userName} · ${e.date} · ${e.hours}h` })),
     },
     {
       id: "notask", label: "Time entries without a task", why: "Time must be logged on a task, never on a list.",
+      owner: "Team",
       count: noTask.length, total: ex.length || 1,
       samples: noTask.slice(0, 8).map((e) => ({ name: e.taskName, url: "", detail: `${e.userName} · ${e.date} · ${e.hours}h` })),
     },
@@ -578,6 +663,9 @@ export type ProjectReport = {
   project: Project;
   phases: ProjectPhase[];
   openEstH: number;
+  estH: number;
+  spentH: number;
+  remainingH: number;
   changeRequests: Task[];
   nextMilestones: Task[];
   lateMilestones: Task[];
@@ -621,10 +709,14 @@ export function projectReport(m: Model, key: string): ProjectReport | null {
       due: null,
     });
   }
+  const remainingH = project.leaf.reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0);
   return {
     project,
     phases,
-    openEstH: project.openLeaf.reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0),
+    openEstH: remainingH,
+    estH: project.estH,
+    spentH: project.spentH,
+    remainingH,
     changeRequests: project.tasks.filter((t) => !t.done && (CONFIG.timeCategory.changeRequest.test(t.name) || t.tags.some((x) => CONFIG.timeCategory.changeRequest.test(x)))),
     nextMilestones: project.milestones.filter((t) => !t.done && (t.clientDelivery || t.due) && (t.clientDelivery || t.due)! >= m.today),
     lateMilestones: project.milestones.filter((t) => !t.done && (t.clientDelivery || t.due) && (t.clientDelivery || t.due)! < m.today),
@@ -635,8 +727,8 @@ export function projectReport(m: Model, key: string): ProjectReport | null {
 export type PlaybookCounts = Record<string, { label: string; count: number }>;
 
 export function playbookCounts(m: Model, ex: EntryX[], _person?: string, _role?: string): PlaybookCounts {
-  const open = m.leaf.filter((t) => !t.done && !has(t, "unqualified"));
-  const unqual = m.raw.tasks.filter((t) => has(t, "unqualified") && !t.done && wdSince(m, t.created) > CONFIG.unqualifiedDays);
+  const open = workItems(m).filter((t) => !has(t, "unqualified"));
+  const unqual = m.raw.tasks.filter((t) => !isExcludedList(t) && has(t, "unqualified") && !t.done && wdSince(m, t.created) > CONFIG.unqualifiedDays);
   const blocked = open.filter((t) => has(t, "blocked"));
   const blockedOld = blocked.filter((t) => wdSince(m, t.updated) > CONFIG.blockedRedDays);
   const readyQa = open.filter((t) => has(t, "ready for qa"));

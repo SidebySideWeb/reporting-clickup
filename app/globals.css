@@ -235,13 +235,16 @@ textarea {
 }
 .print-only { display: none; }
 .brand-print { font-weight: 700; font-size: 18px; margin-bottom: 12px; }
+.skel-line { height: 12px; margin: 8px 0; border-radius: 6px; background: var(--surface-2); }
+.skel .card { min-height: 72px; }
 
 @media print {
   .side, .seg, .print-hide, .page-tools, .banner, .pb-help-btn, .nav, .side-foot { display: none !important; }
   .shell { display: block; }
   .main { padding: 0; max-width: none; }
   .print-only { display: block; }
-  .print-sheet { break-inside: avoid; }
+  .print-sheet { break-inside: auto; }
   .card { break-inside: avoid; box-shadow: none; }
+  a[href^="http"]::after { content: none; }
   @page { size: A4; margin: 14mm; }
 }

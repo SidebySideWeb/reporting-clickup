@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { checkPassword, createSession, decide, safeNext, verifySession } from "./auth.ts";
-import { CONFIG, isTaskDone } from "./config.ts";
+import { CONFIG, canonicalTeam, isExcludedList, isTaskDone, sameTeam } from "./config.ts";
 import { dayKey, isWorkday, weekStart, workdaysBetween } from "./dates.ts";
 import { allocateParentTime } from "./spent.ts";
 import type { Entry, Task } from "./types.ts";
@@ -76,9 +76,18 @@ assert.ok(Math.abs(direct[1].spentH + direct[2].spentH - 12) < 1e-6);
 
 assert.equal(isTaskDone("Done", "closed"), true);
 assert.equal(isTaskDone("done", "done"), true);
+assert.equal(isTaskDone("Complete", "done"), true);
+assert.equal(isTaskDone("Approved", "done"), true);
 assert.equal(isTaskDone("Ready for QA", "done"), false);
 assert.equal(isTaskDone("ready for qa", "done"), false);
+assert.equal(isTaskDone("Blocked", "done"), false);
+assert.equal(isTaskDone("Waiting client", "custom"), false);
 assert.equal(isTaskDone("In progress", "custom"), false);
+assert.equal(canonicalTeam("DESIGN"), "Design");
+assert.equal(canonicalTeam("DEVELOPMENT"), "Development");
+assert.equal(sameTeam("Design", "DESIGN"), true);
+assert.equal(isExcludedList({ listName: "Mobile", folderName: "_TEMPLATES" }), true);
+assert.equal(isExcludedList({ listName: "Task Template (copy)", folderName: "ANDKO Internal Proccesses" }), true);
 
 const baseEntry = {
   id: "1",

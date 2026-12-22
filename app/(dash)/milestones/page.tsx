@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Card, Kpi, RangeNav, TaskLink } from "@/components/ui";
-import { CONFIG } from "@/lib/config";
+import { CONFIG, canonicalTeam, sameTeam } from "@/lib/config";
 import { fmtDate } from "@/lib/dates";
 import { defaultMilestoneFilter, milestoneRows } from "@/lib/milestones";
 import { snapshot } from "@/lib/snapshot";
@@ -10,11 +10,12 @@ export default async function MilestonesPage({
 }: {
   searchParams: Promise<{ team?: string; view?: string }>;
 }) {
-  const { team = "all", view = "default" } = await searchParams;
+  const { team: rawTeam = "all", view = "default" } = await searchParams;
+  const team = rawTeam === "all" ? "all" : canonicalTeam(rawTeam) || rawTeam;
   const { m } = await snapshot();
   const all = milestoneRows(m);
   let rows = view === "all" ? all : defaultMilestoneFilter(all, m.today);
-  if (team !== "all") rows = rows.filter((r) => r.teams.includes(team) || r.t.team === team);
+  if (team !== "all") rows = rows.filter((r) => r.teams.some((x) => sameTeam(x, team)) || sameTeam(r.t.team, team));
 
   return (
     <>

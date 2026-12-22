@@ -1,11 +1,17 @@
 import Planner from "@/components/Planner";
+import { CONFIG } from "@/lib/config";
 import { computePlanning } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 export default async function PlannerPage() {
   const { m } = await snapshot();
-  const p = computePlanning(m, 12);
-  const free = p.teamRows.map((t) => ({ team: t.team, weeks: t.cells.map((c) => c.free) }));
+  const p = computePlanning(m, CONFIG.plannerWeeks);
+  const free = p.teamRows.map((t) => ({
+    team: t.team,
+    weeks: t.cells.map((c) => c.free),
+    plan: t.cells.map((c) => c.plan),
+    people: t.people,
+  }));
   return (
     <>
       <div className="page-head">

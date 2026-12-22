@@ -1,5 +1,5 @@
 import { Card, HealthBadge, HeatCell, Kpi, RangeNav, TaskLink } from "@/components/ui";
-import { CONFIG } from "@/lib/config";
+import { CONFIG, canonicalTeam, sameTeam } from "@/lib/config";
 import { addDays, fmtDate, fmtH, weekStart } from "@/lib/dates";
 import { computePlanning, risksSummary, wdSince } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
@@ -7,19 +7,19 @@ import Link from "next/link";
 
 export default async function Meeting({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
   const { team: raw = "Development" } = await searchParams;
-  const team = CONFIG.teams.includes(raw as (typeof CONFIG.teams)[number]) ? raw : "Development";
+  const team = canonicalTeam(raw) && CONFIG.teams.includes(canonicalTeam(raw) as (typeof CONFIG.teams)[number])
+    ? (canonicalTeam(raw) as string)
+    : "Development";
   const { m, ex } = await snapshot();
   const planning = computePlanning(m, 4);
   const risks = risksSummary(m, ex);
-  const people = planning.rows.filter((r) => r.team === team);
-  const teamRow = planning.teamRows.find((t) => t.team === team);
-  const blocked = risks.blocked.filter((x) => x.t.team === team || !x.t.team);
-  const ready = risks.readyQa.filter((x) => x.t.team === team || !x.t.team);
-  const milestones = risks.milestones.filter((x) => {
-    const t = x.t;
-    return !t.team || t.team === team;
-  });
+  const people = planning.rows.filter((r) => sameTeam(r.team, team));
+  const teamRow = planning.teamRows.find((t) => sameTeam(t.team, team));
+  const blocked = risks.blocked.filter((x) => sameTeam(x.t.team, team));
+  const ready = risks.readyQa.filter((x) => sameTeam(x.t.team, team));
+  const milestones = risks.milestones.filter((x) => !x.t.team || sameTeam(x.t.team, team));
   const weeks = planning.weeks;
+  const noPeople = people.length === 0;
 
   return (
     <>
@@ -45,17 +45,25 @@ export default async function Meeting({ searchParams }: { searchParams: Promise<
         </Link>
       </p>
 
+      {noPeople ? (
+        <p className="banner" role="status">
+          No {team} people in <code>config/capacity.json</code>
+          {team === "QA" ? " (add QA people with team QA and contracted hours)" : ""}.
+        </p>
+      ) : null}
+
       <div className="grid kpis">
         <Kpi label="People" value={people.length} />
         <Kpi
           label="Team load next 2 weeks"
           value={
-            teamRow
+            teamRow && teamRow.people
               ? `${fmtH(teamRow.cells[0].load + teamRow.cells[1].load)}h`
               : "–"
           }
           sub="against 80% capacity"
         />
+        <Kpi label="Overdue hours" value={`${fmtH(teamRow?.overdueH ?? 0)}h`} sub={`${teamRow?.overdueN ?? 0} tasks past due`} />
         <Kpi label="Blocked" value={blocked.length} />
         <Kpi label="Milestones next 30 days" value={milestones.length} />
       </div>
@@ -63,30 +71,38 @@ export default async function Meeting({ searchParams }: { searchParams: Promise<
       <section className="block" id="time">
         <Card title="Last week · tracked against plan">
           <p className="muted">Use Time tracking for estimate accuracy. This block lists people over plan next week.</p>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Person</th>
-                  {weeks.map((w) => (
-                    <th key={w} className="num">
-                      {fmtDate(w)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {people.map((r) => (
-                  <tr key={r.key}>
-                    <td>{r.name}</td>
-                    {r.cells.map((c, i) => (
-                      <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
+          {noPeople ? (
+            <p className="muted">No load table until {team} people are in the capacity config.</p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Person</th>
+                    {weeks.map((w) => (
+                      <th key={w} className="num">
+                        {fmtDate(w)}
+                      </th>
                     ))}
+                    <th className="num">Overdue</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {people.map((r) => (
+                    <tr key={r.key}>
+                      <td>{r.name}</td>
+                      {r.cells.map((c, i) => (
+                        <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
+                      ))}
+                      <td className={`num ${r.overdueH > 0 ? "flag" : ""}`}>
+                        {r.overdueH ? `${fmtH(r.overdueH)}h · ${r.overdueN}` : "–"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
       </section>
 
@@ -153,9 +169,9 @@ export default async function Meeting({ searchParams }: { searchParams: Promise<
                 <tbody>
                   {milestones
                     .filter((x) => x.days <= 45)
-                    .map(({ t, project, days, late }) => (
+                    .map(({ t, project, days, late, date }) => (
                       <tr key={t.id}>
-                        <td>{fmtDate(t.due)}</td>
+                        <td>{fmtDate(date)}</td>
                         <td>
                           <TaskLink url={t.url} name={t.name} />
                         </td>
@@ -180,32 +196,40 @@ export default async function Meeting({ searchParams }: { searchParams: Promise<
 
       <section className="block" id="load">
         <Card title="Load per person · next 4 weeks">
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Person</th>
-                  {weeks.map((w) => (
-                    <th key={w} className="num">
-                      w/c {fmtDate(w)}
-                    </th>
-                  ))}
-                  <th className="num">Unscheduled</th>
-                </tr>
-              </thead>
-              <tbody>
-                {people.map((r) => (
-                  <tr key={r.key}>
-                    <td>{r.name}</td>
-                    {r.cells.map((c, i) => (
-                      <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
+          {noPeople ? (
+            <p className="muted">No {team} people in config/capacity.json</p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Person</th>
+                    {weeks.map((w) => (
+                      <th key={w} className="num">
+                        w/c {fmtDate(w)}
+                      </th>
                     ))}
-                    <td className={`num ${r.unscheduled > 0 ? "flag" : ""}`}>{fmtH(r.unscheduled)}h</td>
+                    <th className="num">Overdue</th>
+                    <th className="num">Unscheduled</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {people.map((r) => (
+                    <tr key={r.key}>
+                      <td>{r.name}</td>
+                      {r.cells.map((c, i) => (
+                        <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
+                      ))}
+                      <td className={`num ${r.overdueH > 0 ? "flag" : ""}`}>
+                        {r.overdueH ? `${fmtH(r.overdueH)}h · ${r.overdueN}` : "–"}
+                      </td>
+                      <td className={`num ${r.unscheduled > 0 ? "flag" : ""}`}>{fmtH(r.unscheduled)}h</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
       </section>
 

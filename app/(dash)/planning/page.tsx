@@ -1,26 +1,28 @@
 import { Fragment } from "react";
 import { HeatCell, Kpi, RangeNav } from "@/components/ui";
-import { CONFIG } from "@/lib/config";
+import { CONFIG, canonicalTeam, sameTeam } from "@/lib/config";
 import { addDays, fmtDate, fmtH, weekStart } from "@/lib/dates";
-import { computePlanning } from "@/lib/metrics";
+import { computePlanning, workItems } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 export default async function Planning({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
-  const { team = "all" } = await searchParams;
+  const rawTeam = (await searchParams).team || "all";
+  const team = rawTeam === "all" ? "all" : canonicalTeam(rawTeam) || rawTeam;
   const { m, ex } = await snapshot();
   const p = computePlanning(m, 8);
-  const rows = p.rows.filter((r) => team === "all" || r.team === team);
+  const rows = p.rows.filter((r) => team === "all" || sameTeam(r.team, team));
   const teams = [...new Set(rows.map((r) => r.team))];
-  const next4 = p.teamRows.filter((t) => team === "all" || t.team === team);
+  const next4 = p.teamRows.filter((t) => team === "all" || sameTeam(t.team, team));
   const free4 = next4.reduce((s, t) => s + t.cells.slice(0, 4).reduce((a, c) => a + c.free, 0), 0);
   const overWeeks = next4.reduce((s, t) => s + t.cells.filter((c) => c.free < 0).length, 0);
   const unscheduled = rows.reduce((s, r) => s + r.unscheduled, 0);
+  const overdueH = rows.reduce((s, r) => s + r.overdueH, 0);
   const wipFlag = rows.filter((r) => r.inProgress > 2).length;
-  const unassignedOpen = m.leaf.filter((t) => !t.done && t.estimateH > 0 && t.assignees.length === 0);
+  const unassignedOpen = workItems(m).filter((t) => t.estimateH > 0 && t.assignees.length === 0);
   const unassignedByTeam = CONFIG.teams.map((tm) => ({
     team: tm,
-    hours: unassignedOpen.filter((t) => t.team === tm).reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0),
-    count: unassignedOpen.filter((t) => t.team === tm).length,
+    hours: unassignedOpen.filter((t) => sameTeam(t.team, tm)).reduce((s, t) => s + Math.max(0, t.estimateH - t.spentH), 0),
+    count: unassignedOpen.filter((t) => sameTeam(t.team, tm)).length,
   }));
   const ws = weekStart(m.today);
   const we = addDays(ws, 6);
@@ -44,7 +46,8 @@ export default async function Planning({ searchParams }: { searchParams: Promise
       </div>
 
       <div className="grid kpis">
-        <Kpi label="Free capacity, next 4 weeks" value={`${fmtH(free4)}h`} sub="at 80% after planned load" />
+        <Kpi label="Free capacity, next 4 weeks" value={`${fmtH(free4)}h`} sub="at 80% after future planned load" />
+        <Kpi label="Overdue hours" value={`${fmtH(overdueH)}h`} sub="past due, not in weekly load" />
         <Kpi label="Team-weeks over capacity" value={overWeeks} sub="in the next 4 weeks" />
         <Kpi label="Unscheduled work" value={`${fmtH(unscheduled)}h`} sub="estimated, but no due date" />
         <Kpi label="People above WIP limit" value={wipFlag} sub="more than 2 tasks In progress" />
@@ -58,13 +61,14 @@ export default async function Planning({ searchParams }: { searchParams: Promise
               {p.weeks.map((w, i) => (
                 <th key={w} className="num">{i === 0 ? "This week" : fmtDate(w).slice(0, 5)}</th>
               ))}
+              <th className="num">Overdue</th>
               <th className="num">No date</th>
               <th className="num">WIP</th>
             </tr>
           </thead>
           <tbody>
             {(team === "all" ? p.teamRows.map((t) => t.team) : teams).map((tm) => {
-              const tr = p.teamRows.find((t) => t.team === tm);
+              const tr = p.teamRows.find((t) => sameTeam(t.team, tm));
               return (
                 <Fragment key={tm}>
                   <tr className="group-row">
@@ -76,14 +80,15 @@ export default async function Planning({ searchParams }: { searchParams: Promise
                           </td>
                         ))
                       : p.weeks.map((w) => <td key={w} />)}
-                    <td /><td />
+                    <td /><td /><td />
                   </tr>
-                  {rows.filter((r) => r.team === tm).map((r) => (
+                  {rows.filter((r) => sameTeam(r.team, tm)).map((r) => (
                     <tr key={r.key}>
                       <td>{r.name}</td>
                       {r.cells.map((c, i) => (
                         <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
                       ))}
+                      <td className={`num ${r.overdueH > 0 ? "flag" : ""}`}>{r.overdueH ? `${fmtH(r.overdueH)}h · ${r.overdueN}` : "–"}</td>
                       <td className="num">{r.unscheduled > 0 ? `${fmtH(r.unscheduled)}h` : "–"}</td>
                       <td className={`num ${r.inProgress > 2 ? "flag" : ""}`}>{r.inProgress || "–"}</td>
                     </tr>
@@ -97,6 +102,7 @@ export default async function Planning({ searchParams }: { searchParams: Promise
                 {r.cells.map((c, i) => (
                   <HeatCell key={i} load={c.load} plan={c.plan} cap={c.cap} />
                 ))}
+                <td className={`num ${r.overdueH > 0 ? "flag" : ""}`}>{r.overdueH ? `${fmtH(r.overdueH)}h · ${r.overdueN}` : "–"}</td>
                 <td className="num">{r.unscheduled > 0 ? `${fmtH(r.unscheduled)}h` : "–"}</td>
                 <td />
               </tr>
@@ -153,7 +159,7 @@ export default async function Planning({ searchParams }: { searchParams: Promise
       </section>
 
       <p className="small" style={{ marginTop: 10 }}>
-        Each cell shows planned load / plannable hours (80% of capacity). Planned load = remaining Time Estimate of open tasks, spread evenly over working days between start (or today) and due. Capacity comes from <code>config/capacity.json</code>.
+        Each cell shows planned load / plannable hours (80% of capacity). Planned load = remaining Time Estimate of open tasks due on or after today, spread evenly over working days between start (or today) and due. Overdue hours sit in their own column. Capacity comes from <code>config/capacity.json</code>.
       </p>
     </>
   );

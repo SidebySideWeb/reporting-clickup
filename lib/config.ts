@@ -15,6 +15,15 @@ export const CONFIG = {
   timeWindowDays: Number(process.env.CLICKUP_TIME_WINDOW_DAYS || 400),
   demo: !process.env.CLICKUP_API_TOKEN || process.env.DEMO_MODE === "1",
   teams: ["Design", "Development", "QA", "PM"] as const,
+  plannerWeeks: 12,
+  // Lists/folders that are templates, not live work. Matched case-insensitively on list or folder name, or "folder/list".
+  excludedListNames: ["_TEMPLATES", "_Client template", "Task Template (copy)", "ANDKO Internal Proccesses/Task Template (copy)"],
+  // Closed = finished. Everything else is open, including Ready for QA and Blocked, even when ClickUp marks the status type as "done".
+  // approved: treated as closed (client signed off). waiting client: stays open (work still in flight).
+  status: {
+    closed: ["done", "complete", "closed", "cancelled", "approved"],
+    openAlways: ["ready for qa", "blocked", "waiting client", "waiting for client"],
+  },
   // SOP v4 thresholds
   slipRedDays: 5,
   blockedRedDays: 3,
@@ -82,11 +91,43 @@ const ROLE_TEAM: Record<string, string> = {
   pm: "PM",
 };
 
+const TEAM_KEY: Record<string, (typeof CONFIG.teams)[number]> = {
+  design: "Design",
+  development: "Development",
+  dev: "Development",
+  qa: "QA",
+  pm: "PM",
+};
+
+/** Canonical display team: DESIGN → Design, DEVELOPMENT → Development. Unknown values keep their trimmed text. */
+export function canonicalTeam(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const t = raw.trim();
+  if (!t) return null;
+  return TEAM_KEY[t.toLowerCase()] ?? t;
+}
+
+export function sameTeam(a: string | null | undefined, b: string | null | undefined) {
+  const x = canonicalTeam(a);
+  const y = canonicalTeam(b);
+  return Boolean(x && y && x === y);
+}
+
 export function teamFromCapacity(c: { team?: string; role?: string } | undefined) {
   if (!c) return undefined;
-  if (c.team) return c.team;
+  if (c.team) return canonicalTeam(c.team) ?? c.team;
   if (!c.role) return undefined;
   return ROLE_TEAM[c.role.toLowerCase()] ?? c.role;
+}
+
+export function isExcludedList(t: { listName: string; folderName: string | null }) {
+  const list = t.listName.trim().toLowerCase();
+  const folder = (t.folderName ?? "").trim().toLowerCase();
+  const path = folder ? `${folder}/${list}` : list;
+  return CONFIG.excludedListNames.some((n) => {
+    const k = n.toLowerCase();
+    return list === k || folder === k || path === k || list.startsWith(k) || folder.startsWith(k);
+  });
 }
 
 export function taskKind(t: { typeName: string; name: string }): string {
@@ -103,10 +144,9 @@ export function taskKind(t: { typeName: string; name: string }): string {
   return type === "task" || type === "" ? "task" : type;
 }
 
-/** Ready for QA sits in ClickUp's "done" group but is still open work. */
-export function isTaskDone(status: string, statusType: string) {
+/** Open/closed from the status name. ClickUp status type is ignored (Ready for QA and Blocked are often typed "done"). */
+export function isTaskDone(status: string, _statusType?: string) {
   const s = status.trim().toLowerCase();
-  if (s.includes("ready for qa")) return false;
-  if (s === "done" || s === "closed") return true;
-  return statusType === "closed";
+  if (CONFIG.status.openAlways.some((x) => s === x || s.includes(x))) return false;
+  return CONFIG.status.closed.some((x) => s === x);
 }

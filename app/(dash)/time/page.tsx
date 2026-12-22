@@ -2,7 +2,7 @@ import { TrendChart } from "@/components/charts";
 import { Card, HBars, Kpi, RangeNav } from "@/components/ui";
 import { CONFIG } from "@/lib/config";
 import { fmtDate, fmtH } from "@/lib/dates";
-import { RANGES, rangeDates, timeSummary, type RangeId } from "@/lib/metrics";
+import { RANGES, rangeDates, timeSummary, weeklyTrend, type RangeId } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 const pct = (v: number | null) => (v === null ? "–" : `${Math.round(v * 100)}%`);
@@ -24,6 +24,7 @@ export default async function Time({
         })
       : ex;
   const t = timeSummary(m, filtered, from, to);
+  const trend = weeklyTrend(filtered, m.today);
   const projCols = t.byProject.slice(0, 6);
   const people = t.people
     .filter((p) => p.tracked > 0 || p.expected > 0)
@@ -67,7 +68,7 @@ export default async function Time({
         }
         return (
           <div className="grid cols-2" style={{ marginBottom: 16 }}>
-            <Card title="Hours by time category">
+            <Card title="Hours by time category" aside="From timeCategory(): Support/Presales lists, Estimating tag or intake space, Project management name, Rent Resources project type, Internal space, else Delivery">
               <HBars rows={[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([name, a]) => ({ name, a }))} />
             </Card>
             <Card title="Estimating hours by client">
@@ -89,8 +90,22 @@ export default async function Time({
 
       {showClients ? (
         <div className="grid cols-2">
-          <Card title="Weekly trend, last 9 weeks">
-            <TrendChart data={t.trend} />
+          <Card title="Weekly trend, last 9 weeks" aside="Always the last 9 weeks, not the selected range">
+            <TrendChart data={trend} />
+            <div className="table-wrap" style={{ marginTop: 10 }}>
+              <table>
+                <thead><tr><th>Week</th><th className="num">Hours</th><th className="num">Billable</th></tr></thead>
+                <tbody>
+                  {trend.map((w) => (
+                    <tr key={w.week}>
+                      <td>{fmtDate(w.week)}</td>
+                      <td className="num">{fmtH(w.hours)}h</td>
+                      <td className="num">{fmtH(w.billable)}h</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </Card>
           <Card title="Hours by client">
             {t.byClient.length ? (
@@ -126,7 +141,11 @@ export default async function Time({
               <tbody>
                 {people.map((p) => (
                   <tr key={p.person.id}>
-                    <td>{p.person.name}<div className="small">{p.person.team}</div></td>
+                    <td>
+                      {p.person.name}
+                      <div className="small">{p.person.team}</div>
+                      {p.bulk ? <div className="small flag">hours logged in bulk</div> : null}
+                    </td>
                     <td className="num">{fmtH(p.tracked)}h</td>
                     <td className="num">{fmtH(p.capRange)}h</td>
                     <td className={`num ${p.utilisation !== null && p.utilisation > 1 ? "flag" : ""}`}>{pct(p.utilisation)}</td>

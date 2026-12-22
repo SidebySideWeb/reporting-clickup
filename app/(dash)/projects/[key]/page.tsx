@@ -23,7 +23,7 @@ export default async function ProjectStatus({ params }: { params: Promise<{ key:
   const { m } = await snapshot();
   const report = projectReport(m, key);
   if (!report) notFound();
-  const { project: p, phases, openEstH, changeRequests, nextMilestones, lateMilestones } = report;
+  const { project: p, phases, estH, spentH, remainingH, changeRequests, nextMilestones, lateMilestones } = report;
   const prev = await readLastWeekSnapshot();
   const prevRow = prev?.projects.find((x) => x.key === p.key);
   const delta = changeSince(prevRow, p);
@@ -48,34 +48,46 @@ export default async function ProjectStatus({ params }: { params: Promise<{ key:
       <div className="print-sheet">
         <div className="print-only brand-print">ANDKO · Project status · {p.name}</div>
 
+        {!p.overview ? (
+          <p className="banner" role="status">
+            No Overview task for this project. PM, RAGs, baseline and offer hours cannot be shown. Create one in ClickUp.
+          </p>
+        ) : null}
+
         <div className="grid kpis">
           <Kpi label="Progress" value={`${Math.round(p.progress * 100)}%`} />
-          <Kpi label="Open estimate" value={`${fmtH(openEstH)}h`} />
+          <Kpi label="Estimate" value={`${fmtH(estH)}h`} sub="total on work items" />
+          <Kpi label="Tracked" value={`${fmtH(spentH)}h`} sub="all-time hours" />
+          <Kpi label="Remaining" value={`${fmtH(remainingH)}h`} sub="estimate minus tracked, never below 0 per task" />
           <Kpi label="Health" value={<HealthBadge health={p.health} source={p.healthSource} computed={p.computedHealth} />} />
           <Kpi label="Slip" value={p.slipWd === null ? "–" : `${p.slipWd} wd`} />
         </div>
 
-        <div className="card">
-          <div className="card-head">
-            <h2>Health and RAGs</h2>
-            {p.overview ? <TaskLink url={p.overview.url} name="Overview" /> : null}
+        {p.overview ? (
+          <div className="card">
+            <div className="card-head">
+              <h2>Health and RAGs</h2>
+              <TaskLink url={p.overview.url} name="Overview" />
+            </div>
+            <div className="chips" style={{ gap: 8 }}>
+              <RagChip label="Scope" value={p.rags.scope} />
+              <RagChip label="Schedule" value={p.rags.schedule} />
+              <RagChip label="Budget" value={p.rags.budget} />
+              <RagChip label="Quality" value={p.rags.quality} />
+              <RagChip label="Risk" value={p.rags.risk} />
+            </div>
+            <p className="small" style={{ marginTop: 8 }}>
+              Change since last week: {delta ?? "No snapshot yet"}
+            </p>
+            {p.statusSummary ? (
+              <p style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>{p.statusSummary}</p>
+            ) : (
+              <p className="muted">No STATUS UPDATE comment on the Overview task yet.</p>
+            )}
           </div>
-          <div className="chips" style={{ gap: 8 }}>
-            <RagChip label="Scope" value={p.rags.scope} />
-            <RagChip label="Schedule" value={p.rags.schedule} />
-            <RagChip label="Budget" value={p.rags.budget} />
-            <RagChip label="Quality" value={p.rags.quality} />
-            <RagChip label="Risk" value={p.rags.risk} />
-          </div>
-          <p className="small" style={{ marginTop: 8 }}>
-            Change since last week: {delta ?? "No snapshot yet"}
-          </p>
-          {p.statusSummary ? (
-            <p style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>{p.statusSummary}</p>
-          ) : (
-            <p className="muted">No STATUS UPDATE comment on the Overview task yet.</p>
-          )}
-        </div>
+        ) : (
+          <p className="small">Change since last week: {delta ?? "No snapshot yet"}</p>
+        )}
 
         <section className="block">
           <div className="card">
@@ -88,6 +100,7 @@ export default async function ProjectStatus({ params }: { params: Promise<{ key:
                     <th style={{ minWidth: 120 }}>Progress</th>
                     <th className="num">Estimate</th>
                     <th className="num">Tracked</th>
+                    <th className="num">Variance</th>
                     <th>Due</th>
                   </tr>
                 </thead>
@@ -100,6 +113,10 @@ export default async function ProjectStatus({ params }: { params: Promise<{ key:
                       </td>
                       <td className="num">{fmtH(ph.estH)}h</td>
                       <td className="num">{fmtH(ph.spentH)}h</td>
+                      <td className={`num ${ph.estH > 0 && ph.spentH / ph.estH > 1 ? "flag" : ""}`}>
+                        {ph.estH > 0 ? `${Math.round((ph.spentH / ph.estH) * 100)}%` : "–"}
+                        {ph.estH > 0 && ph.spentH / ph.estH > 1 ? " · over" : ""}
+                      </td>
                       <td>{fmtDate(ph.due)}</td>
                     </tr>
                   ))}

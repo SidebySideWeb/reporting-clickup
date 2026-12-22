@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import { fmtH } from "@/lib/dates";
 import type { Health } from "@/lib/metrics";
 
-export function Kpi({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
+export function Kpi({ label, value, sub, title }: { label: string; value: ReactNode; sub?: ReactNode; title?: string }) {
   return (
-    <div className="card kpi">
+    <div className="card kpi" title={title}>
       <div className="label">{label}</div>
       <div className="value">{value}</div>
       {sub ? <div className="sub">{sub}</div> : null}
@@ -100,11 +100,12 @@ export function HeatCell({ load, plan, cap }: { load: number; plan: number; cap:
   if (cap <= 0 && load <= 0) return <td className="heat heat-none">–</td>;
   const ratio = plan > 0 ? load / plan : load > 0 ? 9 : 0;
   const cls = ratio > 1 ? "heat-over" : ratio < 0.6 ? "heat-low" : "heat-ok";
-  const label = ratio > 1 ? "over" : ratio < 0.6 ? "free" : "ok";
+  const none = plan <= 0 && cap <= 0;
+  const label = none ? "no capacity" : ratio > 1 ? "over" : ratio < 0.6 ? "free" : "ok";
   return (
     <td className={`heat ${cls}`} title={`Planned load ${fmtH(load)}h of ${fmtH(plan)}h plannable (capacity ${fmtH(cap)}h at 80%)`}>
       {fmtH(load)}/{fmtH(plan)}h
-      <small>{ratio > 8 ? "no capacity" : `${Math.round(ratio * 100)}% · ${label}`}</small>
+      <small>{none ? "no capacity" : `${Math.round(ratio * 100)}% · ${label}`}</small>
     </td>
   );
 }

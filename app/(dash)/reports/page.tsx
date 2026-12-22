@@ -28,8 +28,8 @@ const R: { id: string; name: string; audience: string; freq: string; status: S; 
   { id: "L4", name: "Projects and tasks at risk", audience: "Leads", freq: "Weekly", status: "live", where: "/risks" },
   { id: "O1", name: "Live portfolio and time report", audience: "Owner", freq: "On demand", status: "live", where: "/time" },
   { id: "O2", name: "Capacity for new projects", audience: "Owner", freq: "On demand", status: "live", where: "/planner" },
-  { id: "O3", name: "Owner's weekly portfolio view", audience: "Owner", freq: "Weekly", status: "partial", where: "/" },
-  { id: "X1", name: "Estimate accuracy", audience: "PMs, Leads, owner", freq: "Monthly", status: "partial", where: "/time?view=estimate" },
+  { id: "O3", name: "Owner's weekly portfolio view", audience: "Owner", freq: "Weekly", status: "partial", where: "/", note: "Overview shows health and capacity; it is not a signed weekly pack." },
+  { id: "X1", name: "Estimate accuracy", audience: "PMs, Leads, owner", freq: "Monthly", status: "partial", where: "/time?view=estimate", note: "Shows tracked hours and coverage; closed-task estimate vs actual is not a dedicated report yet." },
   { id: "X8", name: "Rent Resources", audience: "PMs, owner", freq: "Weekly", status: "live", where: "/planning" },
   { id: "X12", name: "Data quality", audience: "Head PM", freq: "Weekly", status: "live", where: "/quality" },
 ];

@@ -1,7 +1,7 @@
 import { Card, Kpi, TaskLink } from "@/components/ui";
-import { CONFIG } from "@/lib/config";
+import { CONFIG, canonicalTeam, sameTeam } from "@/lib/config";
 import { fmtDate } from "@/lib/dates";
-import { has, wdSince } from "@/lib/metrics";
+import { WORK_ITEMS_HINT, has, wdSince, workItems } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 export default async function TasksPage({
@@ -11,8 +11,8 @@ export default async function TasksPage({
 }) {
   const sp = await searchParams;
   const { m } = await snapshot();
-  let open = m.leaf.filter((t) => !t.done && !has(t, "unqualified"));
-  if (sp.team) open = open.filter((t) => t.team === sp.team);
+  let open = workItems(m);
+  if (sp.team) open = open.filter((t) => sameTeam(t.team, canonicalTeam(sp.team)));
   if (sp.person) open = open.filter((t) => t.assignees.some((a) => String(a.id) === sp.person || a.name === sp.person));
   if (sp.client) open = open.filter((t) => (t.client || "").toLowerCase() === sp.client!.toLowerCase());
   if (sp.project) open = open.filter((t) => t.projectKey === sp.project);
@@ -50,7 +50,7 @@ export default async function TasksPage({
         <div className="field-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
           <div>
             <label htmlFor="team">Team</label>
-            <select id="team" name="team" defaultValue={sp.team || ""}>
+            <select id="team" name="team" defaultValue={canonicalTeam(sp.team) || ""}>
               <option value="">All</option>
               {CONFIG.teams.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
@@ -74,7 +74,7 @@ export default async function TasksPage({
       </form>
 
       <div className="grid kpis">
-        <Kpi label="Open tasks" value={open.length} />
+        <Kpi label="Open work items" value={open.length} title={WORK_ITEMS_HINT} sub={WORK_ITEMS_HINT} />
         <Kpi label="Blocked" value={blocked.length} sub={`>${CONFIG.blockedRedDays} wd: ${blocked.filter((x) => x.age > CONFIG.blockedRedDays).length}`} />
         <Kpi label="Ready for QA" value={ready.length} sub={`>${CONFIG.readyQaWarnDays} wd: ${ready.filter((x) => x.age > CONFIG.readyQaWarnDays).length}`} />
         <Kpi label="Overdue" value={overdue.length} />

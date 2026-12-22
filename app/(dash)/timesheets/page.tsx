@@ -73,7 +73,10 @@ export default async function TimesheetsPage({
                     <td key={c.d} className="num">{c.hours ? `${fmtH(c.hours)}h` : "–"}</td>
                   ))}
                   <td className="num">{fmtH(tracked)}h</td>
-                  <td className="num">{fmtH(contracted)}h</td>
+                  <td className="num">
+                    {fmtH(contracted)}h
+                    {days.length !== 5 ? <div className="small">{fmtH(contracted)}h ({days.length} working days)</div> : null}
+                  </td>
                   <td className={`num ${coverage !== null && coverage < CONFIG.coverageMin ? "flag" : ""}`}>
                     {coverage === null ? "–" : `${Math.round(coverage * 100)}%`}
                     {coverage !== null && coverage < CONFIG.coverageMin ? " · under" : coverage !== null ? " · ok" : ""}

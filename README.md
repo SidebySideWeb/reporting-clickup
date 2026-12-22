@@ -61,7 +61,10 @@ Every time entry is classified by `timeCategory()` in `lib/metrics.ts` using pat
 
 - **Custom field names**: `lib/config.ts` → `fields`. Defaults match SOP v4: TEAM, Client, Project Type, QA Required on tasks; Health, Offer Hours, Real Estimate Hours, Budget Hours, Baseline Delivery on the project's **Overview** task. Rename them there if yours differ.
 - **Task types**: Overview, Milestone and Risk are recognised by ClickUp custom task type, or by a task name starting with those words.
-- **Statuses** are matched by text: `blocked`, `ready for qa`, `in progress`, `unqualified`. Done = any status of type Done or Closed.
+- **Statuses** are matched by name in `lib/config.ts` (`status.closed` / `status.openAlways`). ClickUp status type is ignored. Ready for QA, Blocked and Waiting client stay open. Approved counts as closed.
+- **Teams**: `canonicalTeam()` maps DESIGN → Design and DEVELOPMENT → Development. Use it on every team filter.
+- **Templates**: `excludedListNames` drops `_TEMPLATES`, `_Client template` and `Task Template (copy)` from projects, milestones, health and quality.
+- **Work items**: `workItems()` in `lib/metrics.ts` is the shared open-task set (leaf work, excluding phases, milestones and templates).
 - **Capacity**: `config/capacity.json`. Default 40 h/week per person, minus holidays and leave. Add people by e-mail to set weekly hours, team and leave. `excluded` hides people (owner, guests). Edit the file and redeploy; ClickUp does not hold this data.
 - **Projects**: in CLIENTS one list = one project (support lists are detected by name). In legacy spaces one folder = one project.
 
@@ -79,5 +82,5 @@ Every time entry is classified by `timeCategory()` in `lib/metrics.ts` using pat
 - **Ready for QA** is open work even though ClickUp puts it in the Done status group. `isTaskDone()` in `lib/config.ts` enforces that.
 - Weekly “change since last week” on project status needs KV + Monday cron (`vercel.json` → `/api/snapshot` at 05:00 UTC ≈ 07:00 Athens).
 - Health uses the value the PM sets in ClickUp when it exists; the badge also shows the calculated value when they differ.
-- Load assumes the Time Estimate sits on leaf tasks and spreads remaining hours evenly between start (or today) and due date.
+- Load assumes the Time Estimate sits on leaf tasks and spreads remaining hours evenly between start (or today) and due date. Overdue tasks are listed separately and are not dumped into this week. Free capacity uses future planned load only.
 - This app only reads from ClickUp. It never writes.

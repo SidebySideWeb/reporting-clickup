@@ -1,6 +1,8 @@
 import { Card, HealthBadge, Kpi, TaskLink } from "@/components/ui";
 import { fmtDate } from "@/lib/dates";
-import { has, projectKeyOf, risksSummary, wdSince } from "@/lib/metrics";
+import { has, projectKeyOf, risksSummary, wdSince, workItems } from "@/lib/metrics";
+import { pick } from "@/lib/clickup";
+import { CONFIG } from "@/lib/config";
 import { snapshot } from "@/lib/snapshot";
 import Link from "next/link";
 
@@ -26,8 +28,8 @@ export default async function Risks({
   const blocked = r.blocked.filter((x) => x.age >= ageMin);
   const readyList =
     status === "ready-for-qa"
-      ? m.leaf
-          .filter((t) => !t.done && has(t, "ready for qa"))
+      ? workItems(m)
+          .filter((t) => has(t, "ready for qa"))
           .map((t) => ({ t, project: m.projectByKey.get(projectKeyOf(t))?.name ?? "", age: wdSince(m, t.updated) }))
           .filter((x) => x.age >= ageMin)
           .sort((a, b) => b.age - a.age)
@@ -57,7 +59,11 @@ export default async function Risks({
         <Kpi label="Projects at risk" value={r.atRisk.length} sub="Amber, Red, budget alert or over offer" />
         <Kpi label="Blocked tasks" value={blocked.length} />
         <Kpi label="Overdue tasks" value={r.overdue.length} />
-        <Kpi label="Milestones, next 30 days" value={r.milestones.length} sub={`${r.milestones.filter((x) => x.late).length} on projects forecast late`} />
+        <Kpi
+          label="Milestones, next 30 days"
+          value={r.milestones.length}
+          sub={r.milestones.some((x) => x.late) ? `${r.milestones.filter((x) => x.late).length} on projects forecast late` : undefined}
+        />
       </div>
 
       {showMilestones ? (
@@ -78,9 +84,9 @@ export default async function Risks({
                   </tr>
                 </thead>
                 <tbody>
-                  {r.milestones.map(({ t, project, client, days, late }) => (
+                  {r.milestones.map(({ t, project, client, days, late, date }) => (
                     <tr key={t.id}>
-                      <td>{fmtDate(t.due)}</td>
+                      <td>{fmtDate(date)}</td>
                       <td className={`num ${days < 0 ? "flag" : ""}`}>{days}</td>
                       <td>
                         <TaskLink url={t.url} name={t.name.replace(/^Milestone\s*[·:-]\s*/i, "")} />
@@ -236,7 +242,7 @@ export default async function Risks({
 
       {showRisks ? (
         <section className="block">
-          <Card title="Open risks">
+          <Card title="Risk register">
             {r.risks.length === 0 ? (
               <Empty text="No open Risk tasks." />
             ) : (
@@ -244,21 +250,25 @@ export default async function Risks({
                 <table>
                   <thead>
                     <tr>
-                      <th>Risk</th>
+                      <th>Title</th>
                       <th>Project</th>
-                      <th>Severity</th>
+                      <th>Risk level</th>
                       <th>Owner</th>
+                      <th>Due</th>
+                      <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {r.risks.map(({ t, project }) => (
                       <tr key={t.id}>
                         <td>
-                          <TaskLink url={t.url} name={t.name.replace(/^Risk\s*[·:-]\s*/i, "")} />
+                          <TaskLink url={t.url} name={t.name.replace(/^\[?Risk\]?\s*[·:-]?\s*/i, "")} />
                         </td>
                         <td>{project}</td>
-                        <td>{String(t.fields["severity"] ?? "–")}</td>
+                        <td>{String(pick(t.fields, CONFIG.fields.riskLevel) ?? "–")}</td>
                         <td>{t.assignees.map((a) => a.name).join(", ") || "–"}</td>
+                        <td>{fmtDate(t.due)}</td>
+                        <td>{t.status}</td>
                       </tr>
                     ))}
                   </tbody>

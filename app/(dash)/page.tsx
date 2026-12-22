@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Card, HealthBadge, Kpi } from "@/components/ui";
 import { fmtDate, fmtH } from "@/lib/dates";
 import { addDays } from "@/lib/dates";
-import { computePlanning, qualityChecks, rangeDates, timeSummary } from "@/lib/metrics";
+import { WORK_ITEMS_HINT, computePlanning, qualityChecks, rangeDates, timeSummary, workItems } from "@/lib/metrics";
 import { snapshot } from "@/lib/snapshot";
 
 export default async function Overview() {
@@ -23,9 +23,10 @@ export default async function Overview() {
   const totalFree4 = free4.reduce((s, t) => s + t.free, 0);
 
   const checks = qualityChecks(m, ex);
-  const taskChecks = checks.slice(0, 5);
+  const openN = workItems(m).length;
+  const taskChecks = checks.filter((c) => ["est", "due", "who", "team", "client"].includes(c.id));
   const issues = taskChecks.reduce((s, c) => s + c.count, 0);
-  const total = taskChecks.reduce((s, c) => s + c.total, 0);
+  const total = openN * taskChecks.length;
   const quality = total ? Math.round((1 - issues / total) * 100) : 100;
   const worst = [...checks].filter((c) => c.count > 0).sort((a, b) => b.count / b.total - a.count / a.total).slice(0, 4);
 
@@ -44,8 +45,10 @@ export default async function Overview() {
         <Kpi label="Active projects" value={active.length} sub={`${count("Red")} red · ${count("Amber")} amber · ${count("Green")} green`} />
         <Kpi label="Hours tracked this week" value={`${fmtH(time.total)}h`} sub={`${time.total ? Math.round((time.billable / time.total) * 100) : 0}% billable`} />
         <Kpi label="Time coverage" value={coverage === null ? "–" : `${Math.round(coverage * 100)}%`} sub={`${low.length} ${low.length === 1 ? "person" : "people"} under 90% so far`} />
-        <Kpi label="Free capacity, next 4 weeks" value={`${fmtH(totalFree4)}h`} sub="at 80% of capacity, after planned load" />
-        <Kpi label="Data quality" value={`${quality}%`} sub={`${issues} gaps across open tasks`} />
+        <Kpi label="Free capacity, next 4 weeks" value={`${fmtH(totalFree4)}h`} sub="at 80% of capacity, after future planned load" />
+        <Kpi label="Overdue hours" value={`${fmtH(planning.overdueHours)}h`} sub="past due, kept out of weekly load" />
+        <Kpi label="Open work items" value={openN} title={WORK_ITEMS_HINT} sub={WORK_ITEMS_HINT} />
+        <Kpi label="Data quality" value={`${quality}%`} sub={`${issues} gaps across open work items`} title={WORK_ITEMS_HINT} />
       </div>
 
       <div className="grid cols-2">

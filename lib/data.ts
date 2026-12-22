@@ -1,6 +1,6 @@
 import capacity from "@/config/capacity.json";
 import { getEntries, getMembers, getTasks } from "./clickup";
-import { CONFIG, teamFromCapacity } from "./config";
+import { CONFIG, canonicalTeam, teamFromCapacity } from "./config";
 import { mockData } from "./mock";
 import type { Member, RawData, Task } from "./types";
 
@@ -15,7 +15,7 @@ function deriveTeams(tasks: Task[], members: Member[]) {
     for (const a of t.assignees) {
       const role = teamFromCapacity(people[email.get(a.id) ?? ""]);
       if (role) {
-        t.team = role;
+        t.team = canonicalTeam(role) ?? role;
         break;
       }
     }
